@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "google-photos-video-studio-stdio": {
+      "command": "python3",
+      "args": ["-m", "app.mcp_server"],
+      "cwd": "/path/to/google-photos-video-studio"
+    },
+    "google-photos-video-studio-remote": {
+      "url": "https://YOUR_CLOUD_DOMAIN/mcp",
+      "transport": "streamable-http"
+    },
+    "external-google-photos-mcp": {
+      "url": "http://localhost:3000/mcp",
+      "transport": "streamable-http",
+      "note": "可選填 savethepolarbears/google-photos-mcp 或其他遠端 Google Photos MCP，並填入 EXTERNAL_GPHOTOS_MCP_URL"
+    }
+  }
+}

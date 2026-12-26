@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>相簿短片剪輯室 — Google 相簿 × MCP × 雲端硬碟</title>
+  <meta name="description" content="從 Google 相簿 Picker、Google 雲端硬碟或手機相簿匯入素材，自動剪輯 H.264/AAC 短片並回存 Google 雲端硬碟「google 相簿影片生成器」資料夾。" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>相簿短片剪輯室</h1>
+          <p class="brand-sub">Google 相簿 Picker / MCP × 自動剪輯 × 雲端硬碟</p>
+        </div>
+      </div>
+      <div class="status-group">
+        <span id="status-gphotos" class="status-chip">相簿檢查中</span>
+        <span id="status-gdrive" class="status-chip">硬碟檢查中</span>
+        <button id="toggle-setup-btn" type="button" class="btn-ghost" aria-expanded="false">串接設定</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="setup-drawer" class="drawer hidden" aria-label="部署與串接設定">
+      <div class="drawer-head">
+        <h2>雲端部署與 Google 相簿 / MCP 串接資訊</h2>
+        <button id="close-setup-btn" type="button" class="btn-ghost">關閉</button>
+      </div>
+      <div class="drawer-grid">
+        <div class="info-block">
+          <h3>Google Photos Picker API</h3>
+          <p id="setup-gphotos-note">載入中…</p>
+          <p class="mono-line">Redirect URI：<code id="setup-redirect">-</code></p>
+        </div>
+        <div class="info-block">
+          <h3>Google 雲端硬碟輸出資料夾</h3>
+          <p>成品自動存至 <strong id="setup-folder-name">google 相簿影片生成器</strong></p>
+          <a id="setup-folder-link" class="inline-link" href="#" target="_blank" rel="noopener">開啟雲端硬碟資料夾 ↗</a>
+        </div>
+        <div class="info-block">
+          <h3>內建 MCP 端點</h3>
+          <p>支援手機或遠端 AI 助理以 Streamable HTTP 串接：</p>
+          <p class="mono-line"><code id="setup-mcp-url">POST /mcp</code></p>
+          <p id="setup-ext-mcp" class="muted-small">外部 MCP 橋接：未設定</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <!-- Left column: sources & storyboard -->
+      <div class="panel-stack">
+        <section class="panel" aria-labelledby="source-heading">
+          <div class="panel-head">
+            <h2 id="source-heading">1. 匯入照片與影片</h2>
+            <div class="tabs" role="tablist">
+              <button type="button" class="tab active" data-tab="gphotos" role="tab" aria-selected="true">Google 相簿</button>
+              <button type="button" class="tab" data-tab="gdrive" role="tab" aria-selected="false">雲端硬碟</button>
+              <button type="button" class="tab" data-tab="upload" role="tab" aria-selected="false">手機上傳</button>
+            </div>
+          </div>
+
+          <div id="tab-gphotos" class="tab-panel active" role="tabpanel">
+            <p class="helper-text">
+              依據 Google 2025/03 後新政策，透過官方 <strong>Google Photos Picker</strong> 開啟選取頁勾選要剪輯的照片與影片。
+            </p>
+            <div class="action-row">
+              <button id="gphotos-auth-btn" type="button" class="btn-secondary">連接 Google 相簿</button>
+              <button id="gphotos-pick-btn" type="button" class="btn-primary">開啟相簿挑選素材</button>
+            </div>
+            <div id="picker-box" class="picker-box hidden">
+              <p id="picker-status-text">已建立選取階段，請在開啟的 Google 相簿頁面勾選照片／影片，完成後點選「匯入已選素材」。</p>
+              <div class="action-row">
+                <a id="picker-open-link" class="btn-secondary" href="#" target="_blank" rel="noopener">開啟 Google 相簿選取頁 ↗</a>
+                <button id="picker-import-btn" type="button" class="btn-primary">匯入已選素材</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="tab-gdrive" class="tab-panel" role="tabpanel">
+            <div class="field-row">
+              <label for="gdrive-folder-select">選擇雲端硬碟資料夾</label>
+              <div class="input-with-btn">
+                <select id="gdrive-folder-select">
+                  <option value="">載入資料夾中…</option>
+                </select>
+                <button id="gdrive-refresh-btn" type="button" class="btn-ghost">重新整理</button>
+              </div>
+            </div>
+            <div class="action-row">
+              <button id="gdrive-import-btn" type="button" class="btn-primary">匯入資料夾內全部照片與影片</button>
+            </div>
+          </div>
+
+          <div id="tab-upload" class="tab-panel" role="tabpanel">
+            <label class="upload-zone" for="file-input">
+              <input id="file-input" type="file" multiple accept="image/*,video/*" />
+              <span class="upload-title">點這裡從手機相簿或電腦選擇檔案</span>
+              <span class="upload-sub">支援多張照片（JPG / PNG / WebP / HEIC）與影片（MP4 / MOV / TS）</span>
+            </label>
+          </div>
+
+          <p id="source-feedback" class="feedback" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="panel" aria-labelledby="media-heading">
+          <div class="panel-head">
+            <h2 id="media-heading">2. 素材時間軸 <span id="media-count" class="count-num">0</span></h2>
+            <button id="clear-media-btn" type="button" class="btn-ghost">清空全部</button>
+          </div>
+          <div id="media-list" class="media-list">
+            <p class="empty-state">尚未匯入素材。請從上方 Google 相簿、雲端硬碟或手機相簿加入照片與影片。</p>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right column: edit settings & preview -->
+      <div class="panel-stack">
+        <section class="panel" aria-labelledby="settings-heading">
+          <div class="panel-head">
+            <h2 id="settings-heading">3. 剪輯參數</h2>
+          </div>
+
+          <div class="control-group">
+            <div class="label-split">
+              <label for="duration-slider">影片長度</label>
+              <span id="duration-value" class="value-mono">5.0 秒</span>
+            </div>
+            <input id="duration-slider" type="range" min="3" max="15" step="0.5" value="5" />
+          </div>
+
+          <div class="control-group">
+            <span class="control-label">畫面比例</span>
+            <div class="seg-group" data-group="aspect_ratio">
+              <button type="button" class="seg-btn active" data-value="auto">自動</button>
+              <button type="button" class="seg-btn" data-value="9:16">9:16 直式</button>
+              <button type="button" class="seg-btn" data-value="16:9">16:9 橫式</button>
+              <button type="button" class="seg-btn" data-value="1:1">1:1 方形</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <span class="control-label">剪輯風格</span>
+            <div class="seg-group" data-group="style">
+              <button type="button" class="seg-btn active" data-value="dynamic">動感快剪</button>
+              <button type="button" class="seg-btn" data-value="story">故事節奏</button>
+              <button type="button" class="seg-btn" data-value="clean_blur">簡約模糊背景</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <span class="control-label">轉場效果</span>
+            <div class="seg-group" data-group="transition">
+              <button type="button" class="seg-btn active" data-value="crossfade">淡入淡出</button>
+              <button type="button" class="seg-btn" data-value="slide">滑動切換</button>
+              <button type="button" class="seg-btn" data-value="cut">俐落硬切</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <label for="title-input">開場標題（選填）</label>
+            <input id="title-input" type="text" maxlength="24" placeholder="例如：2026 精選日常" />
+          </div>
+
+          <div class="control-group">
+            <label for="filename-input">輸出檔名</label>
+            <input id="filename-input" type="text" value="相簿精選_5秒短片.mp4" />
+          </div>
+
+          <div class="control-group">
+            <span class="control-label">音訊處理</span>
+            <div class="seg-group" data-group="audio_mode">
+              <button type="button" class="seg-btn active" data-value="keep_fade">原音淡入淡出</button>
+              <button type="button" class="seg-btn" data-value="mute">靜音輸出</button>
+            </div>
+          </div>
+
+          <label class="checkbox-row" for="upload-drive-toggle">
+            <input id="upload-drive-toggle" type="checkbox" checked />
+            <span>剪輯完成後自動上傳至「google 相簿影片生成器」資料夾</span>
+          </label>
+
+          <button id="render-btn" type="button" class="btn-primary btn-full">開始剪輯生成短片</button>
+
+          <div id="progress-box" class="progress-box hidden">
+            <div class="progress-track">
+              <div id="progress-bar" class="progress-fill"></div>
+            </div>
+            <p id="progress-text" class="progress-text">準備中…</p>
+          </div>
+        </section>
+
+        <section id="result-panel" class="panel hidden" aria-labelledby="result-heading">
+          <div class="panel-head">
+            <h2 id="result-heading">4. 成品預覽與下載</h2>
+            <span id="result-meta" class="value-mono"></span>
+          </div>
+          <div class="video-frame">
+            <video id="result-video" controls playsinline preload="metadata"></video>
+          </div>
+          <div class="action-row result-actions">
+            <a id="download-link" class="btn-primary" href="#" download>下載 MP4</a>
+            <a id="drive-result-link" class="btn-secondary hidden" href="#" target="_blank" rel="noopener">開啟 Google 雲端硬碟 ↗</a>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
