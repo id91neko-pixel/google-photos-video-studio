@@ -9,13 +9,25 @@
     { id: "cut", name: "俐落硬切", short: "硬切", icon: "│" },
   ];
 
+  const DEFAULT_EFFECTS = [
+    { id: "none", name: "原圖無濾鏡", short: "原圖", icon: "○", css: "none" },
+    { id: "warm", name: "暖陽金", short: "暖陽", icon: "☀", css: "sepia(0.28) saturate(1.18) brightness(1.04)" },
+    { id: "cool", name: "清新冷藍", short: "冷藍", icon: "❄", css: "hue-rotate(12deg) saturate(1.05) contrast(1.04)" },
+    { id: "vintage", name: "復古底片", short: "復古", icon: "🎞", css: "sepia(0.45) contrast(0.95) brightness(0.98)" },
+    { id: "bw", name: "經典黑白", short: "黑白", icon: "◑", css: "grayscale(1) contrast(1.12)" },
+    { id: "vivid", name: "鮮明色彩", short: "鮮明", icon: "✦", css: "saturate(1.42) contrast(1.08)" },
+    { id: "cinematic", name: "電影對比", short: "電影", icon: "◈", css: "contrast(1.22) saturate(0.88) brightness(0.96)" },
+    { id: "vignette", name: "暗角柔焦", short: "暗角", icon: "◉", css: "contrast(1.08) brightness(0.95)" },
+  ];
+
   const state = {
     aspect_ratio: "9:16",
     style: "dynamic",
     pickerSessionId: null,
     media: [], // library items from /api/media
-    timeline: [], // [{ uid, media_id, duration_sec, trim_start, original_volume, caption, transition_after, transition_duration }]
+    timeline: [], // [{ uid, media_id, duration_sec, trim_start, original_volume, caption, transition_after, transition_duration, effect }]
     transitions: DEFAULT_TRANSITIONS,
+    effects: DEFAULT_EFFECTS,
     musicTracks: [],
     selectedBgmId: null,
     previewingBgmId: null,
@@ -65,6 +77,10 @@
     return state.transitions.find((t) => t.id === id) || state.transitions[0];
   }
 
+  function getEffectInfo(id) {
+    return state.effects.find((e) => e.id === id) || state.effects[0];
+  }
+
   function fmtTime(sec) {
     const s = Math.max(0, Number(sec) || 0);
     const mins = Math.floor(s / 60);
@@ -88,6 +104,7 @@
       caption: "",
       transition_after: "crossfade",
       transition_duration: 0.35,
+      effect: "none",
     };
   }
 
@@ -228,6 +245,55 @@
       btn.addEventListener("click", () => {
         if (state.selectedType !== "trans" || !state.timeline[state.selectedIndex]) return;
         state.timeline[state.selectedIndex].transition_after = btn.dataset.transId;
+        renderAll();
+      });
+    });
+  }
+
+  async function loadEffects() {
+    try {
+      const data = await api("/api/effects");
+      if (Array.isArray(data.effects) && data.effects.length) {
+        state.effects = data.effects;
+      }
+    } catch {
+      // keep default
+    }
+    renderEffectLibrary();
+  }
+
+  function renderEffectLibrary() {
+    const grid = $("#effect-grid");
+    if (!grid) return;
+    const activeId =
+      state.selectedType === "clip" && state.timeline[state.selectedIndex]
+        ? state.timeline[state.selectedIndex].effect || "none"
+        : null;
+    grid.innerHTML = state.effects
+      .map(
+        (fx) => `
+        <button type="button" class="trans-card ${fx.id === activeId ? "active" : ""}" data-fx-id="${fx.id}">
+          <span class="trans-icon">${fx.icon}</span>
+          <span class="trans-label">${escapeHtml(fx.name)}</span>
+        </button>`
+      )
+      .join("");
+
+    grid.querySelectorAll(".trans-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fxId = btn.dataset.fxId;
+        const info = getEffectInfo(fxId);
+        if (!state.timeline.length) {
+          setFeedback("請先匯入素材再套用濾鏡效果。", true);
+          return;
+        }
+        if (state.selectedType === "clip" && state.timeline[state.selectedIndex]) {
+          state.timeline[state.selectedIndex].effect = fxId;
+          setFeedback(`已將第 ${state.selectedIndex + 1} 段套用「${info.name}」`);
+        } else {
+          state.timeline.forEach((c) => { c.effect = fxId; });
+          setFeedback(`已將「${info.name}」套用到全部片段`);
+        }
         renderAll();
       });
     });
@@ -535,6 +601,10 @@
     const media = getMediaById(hit.clip.media_id);
     if (!media) return;
 
+    const fxCss = getEffectInfo(hit.clip.effect || "none").css || "none";
+    imgEl.style.filter = fxCss;
+    vidEl.style.filter = fxCss;
+
     if (media.kind === "image") {
       vidEl.pause();
       vidEl.classList.add("hidden");
@@ -705,6 +775,7 @@
   function renderAll() {
     renderMediaBin();
     renderTransitionLibrary();
+    renderEffectLibrary();
     renderInspector();
     renderTimeline();
   }
@@ -881,6 +952,19 @@
   $("#tl-open-music-btn").addEventListener("click", () => switchLibraryTab("music"));
   $("#apply-trans-all-btn").addEventListener("click", applyTransitionToAll);
   $("#insp-trans-all-btn").addEventListener("click", applyTransitionToAll);
+  $("#apply-fx-all-btn").addEventListener("click", () => {
+    if (!state.timeline.length) {
+      setFeedback("請先匯入素材再套用濾鏡效果。", true);
+      return;
+    }
+    const fxId =
+      state.selectedType === "clip" && state.timeline[state.selectedIndex]
+        ? state.timeline[state.selectedIndex].effect || "none"
+        : "warm";
+    state.timeline.forEach((c) => { c.effect = fxId; });
+    setFeedback(`已將「${getEffectInfo(fxId).name}」套用到全部片段！`);
+    renderAll();
+  });
 
   $("#bgm-clear-btn").addEventListener("click", () => {
     state.selectedBgmId = null;
@@ -1070,6 +1154,7 @@
             caption: c.caption || "",
             transition_after: c.transition_after || "crossfade",
             transition_duration: c.transition_duration || 0.35,
+            effect: c.effect || "none",
           })),
           output_filename: $("#filename-input").value.trim() || "相簿精選_剪輯.mp4",
           duration: Math.max(2, getTotalDuration()),
@@ -1125,6 +1210,7 @@
 
   loadStatus();
   loadTransitions();
+  loadEffects();
   loadMusic();
   loadMedia(false);
 })();

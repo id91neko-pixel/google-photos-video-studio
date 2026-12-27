@@ -66,6 +66,17 @@ TRANSITIONS: list[dict] = [
     {"id": "cut", "name": "俐落硬切", "short": "硬切", "icon": "│"},
 ]
 
+EFFECTS: list[dict] = [
+    {"id": "none", "name": "原圖無濾鏡", "short": "原圖", "icon": "○", "css": "none"},
+    {"id": "warm", "name": "暖陽金", "short": "暖陽", "icon": "☀", "css": "sepia(0.28) saturate(1.18) brightness(1.04)"},
+    {"id": "cool", "name": "清新冷藍", "short": "冷藍", "icon": "❄", "css": "hue-rotate(12deg) saturate(1.05) contrast(1.04)"},
+    {"id": "vintage", "name": "復古底片", "short": "復古", "icon": "🎞", "css": "sepia(0.45) contrast(0.95) brightness(0.98)"},
+    {"id": "bw", "name": "經典黑白", "short": "黑白", "icon": "◑", "css": "grayscale(1) contrast(1.12)"},
+    {"id": "vivid", "name": "鮮明色彩", "short": "鮮明", "icon": "✦", "css": "saturate(1.42) contrast(1.08)"},
+    {"id": "cinematic", "name": "電影對比", "short": "電影", "icon": "◈", "css": "contrast(1.22) saturate(0.88) brightness(0.96)"},
+    {"id": "vignette", "name": "暗角柔焦", "short": "暗角", "icon": "◉", "css": "contrast(1.08) brightness(0.95)"},
+]
+
 
 @dataclass
 class ClipSpec:
@@ -77,6 +88,7 @@ class ClipSpec:
     caption: str = ""
     transition_after: str | None = None
     transition_duration: float = 0.35
+    effect: str = "none"
 
 
 @dataclass
@@ -94,6 +106,7 @@ class EditSpec:
     bgm_path: Path | None = None
     bgm_volume: float = 0.55
     original_volume: float = 1.0
+    effect: str = "none"
 
 
 @dataclass
@@ -852,6 +865,56 @@ def _build_custom_timeline(
     return segments, max(1, total_visible_frames)
 
 
+def _apply_effect(img: Image.Image, effect_id: str) -> Image.Image:
+    if not effect_id or effect_id == "none":
+        return img
+    if effect_id == "bw":
+        return ImageOps.grayscale(img).convert("RGB")
+    if effect_id == "vivid":
+        out = ImageEnhance.Color(img).enhance(1.42)
+        return ImageEnhance.Contrast(out).enhance(1.08)
+    if effect_id == "cinematic":
+        out = ImageEnhance.Color(img).enhance(0.84)
+        out = ImageEnhance.Contrast(out).enhance(1.22)
+        return ImageEnhance.Brightness(out).enhance(0.95)
+    if effect_id == "warm":
+        r, g, b = img.split()
+        r = r.point(lambda x: min(255, int(x * 1.09)))
+        b = b.point(lambda x: int(x * 0.88))
+        out = Image.merge("RGB", (r, g, b))
+        return ImageEnhance.Color(out).enhance(1.12)
+    if effect_id == "cool":
+        r, g, b = img.split()
+        r = r.point(lambda x: int(x * 0.90))
+        b = b.point(lambda x: min(255, int(x * 1.10)))
+        out = Image.merge("RGB", (r, g, b))
+        return ImageEnhance.Contrast(out).enhance(1.05)
+    if effect_id == "vintage":
+        r, g, b = img.split()
+        r = r.point(lambda x: min(255, int(x * 1.08 + 10)))
+        g = g.point(lambda x: min(255, int(x * 1.00 + 6)))
+        b = b.point(lambda x: max(0, int(x * 0.80)))
+        out = Image.merge("RGB", (r, g, b))
+        out = ImageEnhance.Contrast(out).enhance(0.92)
+        return ImageEnhance.Color(out).enhance(0.78)
+    if effect_id == "vignette":
+        w, h = img.size
+        mask = Image.new("L", (w // 4, h // 4), 255)
+        mdraw = ImageDraw.Draw(mask)
+        mdraw.ellipse((-w // 20, -h // 20, w // 4 + w // 20, h // 4 + h // 20), fill=255)
+        # Create darkened border mask
+        outer = Image.new("L", (w // 4, h // 4), 105)
+        inner = Image.new("L", (w // 4, h // 4), 0)
+        idraw = ImageDraw.Draw(inner)
+        idraw.ellipse((w // 32, h // 32, w // 4 - w // 32, h // 4 - h // 32), fill=255)
+        inner = inner.filter(ImageFilter.GaussianBlur(radius=max(6, min(w, h) // 36)))
+        vignette_mask = Image.composite(outer, Image.new("L", (w // 4, h // 4), 255), ImageChops.invert(inner))
+        vignette_mask = vignette_mask.resize((w, h), Image.Resampling.BILINEAR)
+        black = Image.new("RGB", (w, h), (10, 10, 12))
+        return Image.composite(img, black, vignette_mask)
+    return img
+
+
 def render_short_video(
     spec: EditSpec,
     progress_cb: Callable[[float, str], None] | None = None,
@@ -867,6 +930,8 @@ def render_short_video(
     if spec.clip_specs:
         infos = [probe_media(cs.path) for cs in spec.clip_specs]
         segments, total_frames = _build_custom_timeline(infos, spec.clip_specs, spec.transition, fps)
+        for seg, cs in zip(segments, spec.clip_specs):
+            seg.meta["effect"] = (cs.effect or spec.effect or "none").strip()
         duration = total_frames / fps
     else:
         infos = [probe_media(p) for p in spec.media_paths]
@@ -879,6 +944,7 @@ def render_short_video(
             seg.meta.setdefault("fps", fps)
             seg.meta.setdefault("original_volume", 1.0)
             seg.meta.setdefault("caption", "")
+            seg.meta.setdefault("effect", spec.effect or "none")
 
     target_w, target_h = _resolve_canvas_size(infos, spec.aspect_ratio)
     target_w -= target_w % 2
@@ -954,12 +1020,14 @@ def render_short_video(
 
             tail_needed = int(seg.meta.get("trans_out", 0)) if si < len(segments) - 1 else 0
             seg_caption = str(seg.meta.get("caption", "") or "")
+            seg_effect = str(seg.meta.get("effect", "none") or "none")
             new_tail: list[Image.Image] = []
             overlap_total = len(prev_tail)
             blend_idx = 0
             seg_total = seg.frames_count
 
-            for fi, img in enumerate(_iter_segment_frames(seg, target_w, target_h, fps, spec.style)):
+            for fi, raw_img in enumerate(_iter_segment_frames(seg, target_w, target_h, fps, spec.style)):
+                img = _apply_effect(raw_img, seg_effect)
                 if blend_idx < overlap_total:
                     blended = _blend_frames(
                         prev_tail[blend_idx],

@@ -279,6 +279,9 @@ input[type="range"] {
   border-bottom: 1px solid var(--border);
   background: #10151d;
 }
+.lib-tabs.lib-tabs-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
 
 .lib-tab {
   border: none;

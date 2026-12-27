@@ -19,6 +19,7 @@ from app.google_photos_mcp import google_photos_service
 from app.mcp_server import handle_mcp_jsonrpc
 from app.music_library import AUDIO_EXTENSIONS, MusicLibrary
 from app.video_engine import (
+    EFFECTS,
     TRANSITIONS,
     ClipSpec,
     EditSpec,
@@ -100,6 +101,7 @@ class ClipInput(BaseModel):
     caption: str = ""
     transition_after: str | None = None
     transition_duration: float = Field(default=0.35, ge=0.15, le=1.2)
+    effect: str = "none"
 
 
 class RenderRequest(BaseModel):
@@ -110,6 +112,7 @@ class RenderRequest(BaseModel):
     aspect_ratio: str = "auto"
     style: str = "dynamic"
     transition: str = "crossfade"
+    effect: str = "none"
     title_text: str = ""
     audio_mode: str = "keep_fade"
     bgm_id: str | None = None
@@ -292,6 +295,11 @@ async def list_transitions():
     return {"transitions": TRANSITIONS}
 
 
+@app.get("/api/effects")
+async def list_effects():
+    return {"effects": EFFECTS}
+
+
 @app.get("/api/music")
 async def list_music():
     return {"tracks": music_library.list_tracks()}
@@ -402,6 +410,7 @@ async def start_render(req: RenderRequest):
                     caption=c.caption,
                     transition_after=c.transition_after,
                     transition_duration=c.transition_duration,
+                    effect=c.effect or "none",
                 )
             )
     elif req.media_ids:
@@ -445,6 +454,7 @@ async def start_render(req: RenderRequest):
         bgm_path=bgm_path,
         bgm_volume=req.bgm_volume,
         original_volume=req.original_volume,
+        effect=req.effect or "none",
     )
     asyncio.create_task(asyncio.to_thread(_run_render_job, job_id, spec, req.upload_to_gdrive))
     return {"job_id": job_id, "status": "queued"}

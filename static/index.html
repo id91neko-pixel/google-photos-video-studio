@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>相簿短片剪輯室 Pro — Filmora 風格線上剪輯器</title>
   <meta name="description" content="Filmora 風格雲端短片剪輯室：整合 Google 相簿 Picker、背景音樂庫、多軌時間軸裁切、逐段轉場插入與 Google 雲端硬碟自動歸檔。" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.1" />
 </head>
 <body>
   <!-- Top Studio Header -->
@@ -66,7 +66,7 @@
     <div class="nle-workbench">
       <!-- Left: Library Panel (Media / Music / Transitions) -->
       <aside class="pane pane-library" aria-label="素材與效果庫">
-        <nav class="lib-tabs" role="tablist">
+        <nav class="lib-tabs lib-tabs-4" role="tablist">
           <button type="button" class="lib-tab active" data-lib="media" role="tab">
             <span class="lib-icon">▦</span><span>媒體</span>
           </button>
@@ -75,6 +75,9 @@
           </button>
           <button type="button" class="lib-tab" data-lib="transitions" role="tab">
             <span class="lib-icon">◐</span><span>轉場</span>
+          </button>
+          <button type="button" class="lib-tab" data-lib="effects" role="tab">
+            <span class="lib-icon">✦</span><span>效果</span>
           </button>
         </nav>
 
@@ -154,6 +157,16 @@
             </div>
             <p class="helper-mini">先在下方時間軸點選兩段之間的轉場圖示，再點這裡的卡片即可插入／替換。</p>
             <div id="transition-grid" class="transition-grid"></div>
+          </div>
+
+          <!-- Effects / Filters Tab -->
+          <div id="lib-effects" class="lib-panel">
+            <div class="panel-mini-head">
+              <span>濾鏡與效果庫</span>
+              <button id="apply-fx-all-btn" type="button" class="btn-ghost btn-sm">套用到全部</button>
+            </div>
+            <p class="helper-mini">點選下方片段後再點濾鏡卡片，預覽畫面會即時套用並同步輸出至 MP4。</p>
+            <div id="effect-grid" class="transition-grid"></div>
           </div>
         </div>
 
@@ -404,6 +417,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2.1"></script>
 </body>
 </html>
