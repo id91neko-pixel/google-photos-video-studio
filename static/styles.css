@@ -862,16 +862,22 @@ input[type="range"] {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  cursor: pointer;
+  cursor: grab;
   user-select: none;
+  transition: opacity 0.12s, box-shadow 0.12s;
 }
+.tl-clip:active { cursor: grabbing; }
 .tl-clip.selected { border-color: #fff; box-shadow: 0 0 0 2px var(--teal); z-index: 5; }
+.tl-clip.dragging { opacity: 0.4; }
+.tl-clip.drop-before { box-shadow: -4px 0 0 0 var(--teal), inset 3px 0 0 0 var(--teal); z-index: 10; }
+.tl-clip.drop-after { box-shadow: 4px 0 0 0 var(--teal), inset -3px 0 0 0 var(--teal); z-index: 10; }
 .tl-clip-bg {
   position: absolute;
   inset: 0;
   background-size: cover;
   background-position: center;
   opacity: 0.48;
+  pointer-events: none;
 }
 .tl-clip-content {
   position: relative;
@@ -882,6 +888,7 @@ input[type="range"] {
   flex-direction: column;
   justify-content: center;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
 }
 .tl-clip-name {
   font-size: 0.68rem;
@@ -899,7 +906,7 @@ input[type="range"] {
 .tl-trans-btn {
   width: 24px;
   height: 24px;
-  margin: 0 -10px;
+  margin: 0 -12px;
   border-radius: 5px;
   border: 1.5px solid #141921;
   background: var(--amber);

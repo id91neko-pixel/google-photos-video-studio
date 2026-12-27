@@ -471,11 +471,11 @@
       state.timeline.forEach((clip, idx) => {
         const media = getMediaById(clip.media_id);
         if (!media) return;
-        const w = Math.max(46, Math.round(clip.duration_sec * px));
+        const w = Math.max(18, clip.duration_sec * px);
         const isSel = state.selectedType === "clip" && state.selectedIndex === idx;
-        const trimTag = media.kind === "video" && clip.trim_start > 0 ? ` · 起${clip.trim_start}s` : "";
+        const trimTag = media.kind === "video" && clip.trim_start > 0 ? ` · 起${clip.trim_start.toFixed(1)}s` : "";
         html += `
-          <div class="tl-clip ${isSel ? "selected" : ""}" data-idx="${idx}" style="width:${w}px">
+          <div class="tl-clip ${isSel ? "selected" : ""}" data-idx="${idx}" draggable="true" style="width:${w}px" title="點擊選取或拖曳調整順序">
             <div class="tl-clip-bg" style="background-image:url('${media.thumbnail_url}')"></div>
             <div class="tl-clip-content">
               <span class="tl-clip-name">${escapeHtml(media.name)}</span>
@@ -494,17 +494,74 @@
       });
       v1.innerHTML = html;
 
+      let dragFromIdx = null;
+      const clearDropHints = () => {
+        v1.querySelectorAll(".tl-clip").forEach((c) => {
+          c.classList.remove("drop-before", "drop-after", "dragging");
+        });
+      };
+
       v1.querySelectorAll(".tl-clip").forEach((el) => {
-        el.addEventListener("click", () => {
+        el.addEventListener("click", (e) => {
           const idx = Number(el.dataset.idx);
           state.selectedType = "clip";
           state.selectedIndex = idx;
-          // Jump playhead to start of clip
-          let cursor = 0;
-          for (let i = 0; i < idx; i++) cursor += state.timeline[i].duration_sec;
-          state.playheadSec = cursor;
+          // Move playhead to exact clicked position inside the clip
+          const rect = el.getBoundingClientRect();
+          let clipStart = 0;
+          for (let i = 0; i < idx; i++) clipStart += state.timeline[i].duration_sec;
+          const localOffset = Math.max(0, Math.min(state.timeline[idx].duration_sec, (e.clientX - rect.left) / state.pxPerSec));
+          state.playheadSec = Math.round((clipStart + localOffset) * 10) / 10;
           switchInspectorTab("selection");
           renderAll();
+        });
+
+        el.addEventListener("dragstart", (e) => {
+          dragFromIdx = Number(el.dataset.idx);
+          el.classList.add("dragging");
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(dragFromIdx));
+        });
+
+        el.addEventListener("dragover", (e) => {
+          if (dragFromIdx === null) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          const targetIdx = Number(el.dataset.idx);
+          if (targetIdx === dragFromIdx) return;
+          const rect = el.getBoundingClientRect();
+          const insertAfter = e.clientX > rect.left + rect.width / 2;
+          v1.querySelectorAll(".tl-clip").forEach((c) => c.classList.remove("drop-before", "drop-after"));
+          el.classList.add(insertAfter ? "drop-after" : "drop-before");
+        });
+
+        el.addEventListener("dragleave", () => {
+          el.classList.remove("drop-before", "drop-after");
+        });
+
+        el.addEventListener("drop", (e) => {
+          e.preventDefault();
+          const targetIdx = Number(el.dataset.idx);
+          const fromIdx = dragFromIdx !== null ? dragFromIdx : Number(e.dataTransfer.getData("text/plain"));
+          const rect = el.getBoundingClientRect();
+          const insertAfter = e.clientX > rect.left + rect.width / 2;
+          clearDropHints();
+          dragFromIdx = null;
+          if (Number.isNaN(fromIdx) || fromIdx === targetIdx) return;
+          const [moved] = state.timeline.splice(fromIdx, 1);
+          let insertAt = targetIdx + (insertAfter ? 1 : 0);
+          if (fromIdx < insertAt) insertAt -= 1;
+          insertAt = Math.max(0, Math.min(state.timeline.length, insertAt));
+          state.timeline.splice(insertAt, 0, moved);
+          state.selectedType = "clip";
+          state.selectedIndex = insertAt;
+          setFeedback(`已將片段移至第 ${insertAt + 1} 段！`);
+          renderAll();
+        });
+
+        el.addEventListener("dragend", () => {
+          clearDropHints();
+          dragFromIdx = null;
         });
       });
 
@@ -780,31 +837,45 @@
     renderTimeline();
   }
 
-  // --- Clip Actions (Split / Duplicate / Move / Delete) ---
+  // --- Clip Actions (Split at Playhead / Duplicate / Move / Delete) ---
   function splitSelectedClip() {
-    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) {
-      setFeedback("請先在時間軸點選要分割的片段。", true);
+    if (!state.timeline.length) {
+      setFeedback("時間軸目前沒有片段可以分割。", true);
       return;
     }
-    const idx = state.selectedIndex;
-    const clip = state.timeline[idx];
-    if (clip.duration_sec < 1.6) {
-      setFeedback("片段太短（小於 1.6s），無法再分割。", true);
+
+    // Find the clip directly under the playhead
+    const hit = getClipAtTime(state.playheadSec);
+    if (!hit) {
+      setFeedback("請先將播放頭移到要分割的片段位置。", true);
       return;
     }
-    const half = Math.round((clip.duration_sec / 2) * 2) / 2;
-    const second = {
-      ...clip,
-      uid: uid(),
-      trim_start: (clip.trim_start || 0) + half,
-      duration_sec: Math.max(0.8, clip.duration_sec - half),
-      caption: "",
-    };
-    clip.duration_sec = half;
-    state.timeline.splice(idx + 1, 0, second);
-    state.selectedIndex = idx + 1;
-    setFeedback("已分割成兩段！你可以調整轉場或個別刪減。");
-    renderAll();
+
+    const idx = hit.index;
+    const clip = hit.clip;
+    const cutAt = Math.round(hit.localSec * 10) / 10;
+    const minPart = 0.4;
+
+    if (cutAt >= minPart && clip.duration_sec - cutAt >= minPart) {
+      const rightDur = Math.round((clip.duration_sec - cutAt) * 10) / 10;
+      const second = {
+        ...clip,
+        uid: uid(),
+        trim_start: Math.round(((clip.trim_start || 0) + cutAt) * 10) / 10,
+        duration_sec: rightDur,
+        caption: "",
+      };
+      clip.duration_sec = cutAt;
+      state.timeline.splice(idx + 1, 0, second);
+      state.selectedType = "clip";
+      state.selectedIndex = idx + 1;
+      setFeedback(`已在 ${fmtTime(state.playheadSec)} 分割成 ${cutAt.toFixed(1)}s + ${rightDur.toFixed(1)}s！`);
+      renderAll();
+      return;
+    }
+
+    // Fallback: if playhead is right at the edge of the clip, explain clearly
+    setFeedback("播放頭離片段邊緣太近了，請點擊時間尺標將藍線移到片段中間再按「分割」。", true);
   }
 
   function duplicateSelectedClip() {
