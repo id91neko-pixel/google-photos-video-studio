@@ -101,15 +101,25 @@ def _extract_display_matrix_rotation(stream) -> int:
     return 0
 
 
-def _open_image_rgb(path: Path) -> Image.Image:
+def _open_image_rgb(path: Path, max_dim: int | None = None) -> Image.Image:
     with Image.open(path) as im:
+        if max_dim and im.format == "JPEG":
+            try:
+                im.draft("RGB", (max_dim, max_dim))
+            except Exception:
+                pass
         im = ImageOps.exif_transpose(im)
         if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
             rgba = im.convert("RGBA")
+            if max_dim and max(rgba.size) > max_dim:
+                rgba.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
             # Composite transparent graphics on crisp white background
             bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
             return Image.alpha_composite(bg, rgba).convert("RGB")
-        return im.convert("RGB")
+        rgb = im.convert("RGB")
+        if max_dim and max(rgb.size) > max_dim:
+            rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        return rgb
 
 
 def _rotate_frame_image(img: Image.Image, rotation_ccw: int) -> Image.Image:
@@ -128,8 +138,14 @@ def _rotate_frame_image(img: Image.Image, rotation_ccw: int) -> Image.Image:
 def probe_media(path: Path) -> MediaInfo:
     ext = path.suffix.lower()
     if ext in IMAGE_EXTENSIONS:
-        im = _open_image_rgb(path)
-        w, h = im.size
+        with Image.open(path) as im:
+            w, h = im.size
+            try:
+                orient = im.getexif().get(274, 1)
+                if orient in (5, 6, 7, 8):
+                    w, h = h, w
+            except Exception:
+                pass
         return MediaInfo(path=path, kind="image", width=w, height=h)
 
     if ext in VIDEO_EXTENSIONS:
@@ -182,7 +198,7 @@ def probe_media(path: Path) -> MediaInfo:
 def generate_thumbnail(info: MediaInfo, dest: Path, max_size: int = 360) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if info.kind == "image":
-        im = _open_image_rgb(info.path)
+        im = _open_image_rgb(info.path, max_dim=max_size * 2)
     else:
         with av.open(str(info.path)) as container:
             target_t = min(0.8, info.duration * 0.25)
@@ -430,17 +446,18 @@ def _build_timeline(
     return segments
 
 
-def _decode_video_segment_frames(
+def _iter_video_segment_frames(
     seg: Segment,
     target_w: int,
     target_h: int,
     fps: int,
     style: str,
-) -> list[Image.Image]:
-    """Decode and resample video frames at output fps for the exact segment length."""
+):
+    """Yield decoded and resampled video frames at output fps one at a time."""
     needed = seg.frames_count
-    frames_out: list[Image.Image] = []
     end_sec = seg.start_sec + (needed / fps) + 0.35
+    yielded = 0
+    last_frame: Image.Image | None = None
 
     with av.open(str(seg.info.path)) as container:
         try:
@@ -453,41 +470,92 @@ def _decode_video_segment_frames(
             None,
         )
         if vstream is None:
-            return [Image.new("RGB", (target_w, target_h), (20, 20, 20))] * needed
+            blank = Image.new("RGB", (target_w, target_h), (20, 20, 20))
+            for _ in range(needed):
+                yield blank
+            return
 
         tb = float(vstream.time_base) if vstream.time_base else 1.0 / 30.0
-        sampled_frames: list[tuple[float, Image.Image]] = []
         first_ts: float | None = None
+        last_ts = seg.start_sec
 
         for frame in container.decode(video=0):
             ts = float(frame.pts * tb) if frame.pts is not None else (
-                sampled_frames[-1][0] + 1.0 / max(seg.info.fps, 1.0) if sampled_frames else seg.start_sec
+                last_ts + 1.0 / max(seg.info.fps, 1.0)
             )
+            last_ts = ts
             if ts < seg.start_sec - 0.08:
                 continue
             if first_ts is None:
                 first_ts = ts
             rel_t = ts - first_ts
 
-            next_slot_t = len(sampled_frames) / fps
+            next_slot_t = yielded / fps
             if rel_t + 0.005 >= next_slot_t:
                 fr_rot = int(round(getattr(frame, "rotation", seg.info.rotation) or seg.info.rotation))
                 rgb = _rotate_frame_image(frame.to_image().convert("RGB"), fr_rot)
                 prepared = _prepare_video_frame(rgb, target_w, target_h, style)
-                sampled_frames.append((rel_t, prepared))
-                while len(sampled_frames) < needed and rel_t >= (len(sampled_frames) / fps) + (0.5 / fps):
-                    sampled_frames.append((rel_t, prepared))
+                last_frame = prepared
+                yield prepared
+                yielded += 1
+                while yielded < needed and rel_t >= (yielded / fps) + (0.5 / fps):
+                    yield prepared
+                    yielded += 1
 
-            if len(sampled_frames) >= needed or ts > end_sec + 1.0:
+            if yielded >= needed or ts > end_sec + 1.0:
                 break
 
-        frames_out = [img for _, img in sampled_frames[:needed]]
+    if last_frame is None:
+        last_frame = Image.new("RGB", (target_w, target_h), (20, 20, 20))
+    while yielded < needed:
+        yield last_frame
+        yielded += 1
 
-    if not frames_out:
-        frames_out = [Image.new("RGB", (target_w, target_h), (20, 20, 20))]
-    while len(frames_out) < needed:
-        frames_out.append(frames_out[-1])
-    return frames_out[:needed]
+
+def _decode_video_segment_frames(
+    seg: Segment,
+    target_w: int,
+    target_h: int,
+    fps: int,
+    style: str,
+) -> list[Image.Image]:
+    """Decode and resample video frames at output fps for the exact segment length."""
+    return list(_iter_video_segment_frames(seg, target_w, target_h, fps, style))
+
+
+def _iter_segment_frames(
+    seg: Segment,
+    target_w: int,
+    target_h: int,
+    fps: int,
+    style: str,
+):
+    """Yield frames for either an image segment or a video segment with low peak RAM."""
+    if seg.info.kind == "image":
+        # Downscale very high-MP photos (e.g. 50MP 8160x6144) before Ken Burns crop/zoom
+        max_dim = max(target_w, target_h) + 320
+        base_img = _open_image_rgb(seg.info.path, max_dim=max_dim)
+        src_ar = base_img.width / base_img.height if base_img.height else 1.0
+        dst_ar = target_w / target_h
+        mismatch = max(src_ar / dst_ar, dst_ar / src_ar)
+        bg_cache = (
+            _make_blur_backdrop(base_img, target_w, target_h)
+            if (style == "clean_blur" or mismatch > 1.42)
+            else None
+        )
+        for fi in range(seg.frames_count):
+            yield _prepare_photo_layer(
+                base_img,
+                target_w,
+                target_h,
+                style,
+                fi / max(1, seg.frames_count - 1),
+                seg.zoom_dir,
+                seg.pan_dir,
+                blur_bg_cache=bg_cache,
+            )
+    else:
+        yield from _iter_video_segment_frames(seg, target_w, target_h, fps, style)
 
 
 def _blend_frames(img_a: Image.Image, img_b: Image.Image, t: float, transition: str) -> Image.Image:
@@ -627,7 +695,7 @@ def render_short_video(
     spec: EditSpec,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict:
-    """Render an edited MP4 video from photos and/or videos."""
+    """Render an edited MP4 video from photos and/or videos using streaming encoding."""
     if not spec.media_paths:
         raise ValueError("請至少提供 1 個照片或影片素材。")
 
@@ -647,89 +715,18 @@ def render_short_video(
     segments = _build_timeline(infos, spec, total_frames, trans_frames)
 
     if progress_cb:
-        progress_cb(0.15, "正在準備影音時間軸…")
-
-    # Pre-render per-segment frames with transitions composited on the fly
-    seg_frames_list: list[list[Image.Image]] = []
-    for si, seg in enumerate(segments):
-        if progress_cb:
-            pct = 0.15 + 0.35 * (si / max(1, len(segments)))
-            progress_cb(pct, f"正在處理第 {si + 1}/{len(segments)} 段素材：{seg.info.path.name}")
-
-        if seg.info.kind == "image":
-            base_img = _open_image_rgb(seg.info.path)
-            src_ar = base_img.width / base_img.height if base_img.height else 1.0
-            dst_ar = target_w / target_h
-            mismatch = max(src_ar / dst_ar, dst_ar / src_ar)
-            bg_cache = (
-                _make_blur_backdrop(base_img, target_w, target_h)
-                if (spec.style == "clean_blur" or mismatch > 1.42)
-                else None
-            )
-            frames = [
-                _prepare_photo_layer(
-                    base_img,
-                    target_w,
-                    target_h,
-                    spec.style,
-                    fi / max(1, seg.frames_count - 1),
-                    seg.zoom_dir,
-                    seg.pan_dir,
-                    blur_bg_cache=bg_cache,
-                )
-                for fi in range(seg.frames_count)
-            ]
-        else:
-            frames = _decode_video_segment_frames(seg, target_w, target_h, fps, spec.style)
-        seg_frames_list.append(frames)
-
-    # Compose exact timeline with transition overlaps
-    composed: list[Image.Image] = []
-    for si, seg_frames in enumerate(seg_frames_list):
-        if si == 0:
-            composed.extend(seg_frames)
-            continue
-        overlap = segments[si - 1].meta["trans_out"]
-        if overlap > 0:
-            overlap = min(overlap, len(composed), len(seg_frames))
-            tail = composed[-overlap:]
-            head = seg_frames[:overlap]
-            blended = [
-                _blend_frames(tail[i], head[i], (i + 1) / (overlap + 1), spec.transition)
-                for i in range(overlap)
-            ]
-            composed[-overlap:] = blended
-            composed.extend(seg_frames[overlap:])
-        else:
-            composed.extend(seg_frames)
-
-    composed = composed[:total_frames]
-    while len(composed) < total_frames:
-        composed.append(composed[-1])
-
-    # Apply subtle title overlay over opening ~2.4s
-    title = spec.title_text.strip()
-    if title:
-        title_end = min(total_frames, int(round(min(duration * 0.55, 2.6) * fps)))
-        fade_frames = max(1, int(round(0.35 * fps)))
-        for i in range(title_end):
-            if i < fade_frames:
-                alpha = (i + 1) / fade_frames
-            elif i > title_end - fade_frames:
-                alpha = (title_end - i) / fade_frames
-            else:
-                alpha = 1.0
-            composed[i] = _draw_title_overlay(composed[i], title, alpha)
-
-    if progress_cb:
-        progress_cb(0.62, "正在抽取並混音音訊軌道…")
+        progress_cb(0.12, "正在抽取並混音音訊軌道…")
 
     pcm_bytes = _extract_audio_pcm(segments, total_frames / fps, spec.audio_mode)
 
-    if progress_cb:
-        progress_cb(0.70, "正在編碼 H.264 / AAC MP4 影片…")
+    title = spec.title_text.strip()
+    title_end = min(total_frames, int(round(min(duration * 0.55, 2.6) * fps))) if title else 0
+    fade_frames = max(1, int(round(0.35 * fps)))
 
     spec.output_path.parent.mkdir(parents=True, exist_ok=True)
+    frame_idx = 0
+    last_encoded_img: Image.Image | None = None
+
     with av.open(
         str(spec.output_path),
         mode="w",
@@ -740,19 +737,77 @@ def render_short_video(
         vstream.width = target_w
         vstream.height = target_h
         vstream.pix_fmt = "yuv420p"
-        vstream.options = {"crf": "21", "preset": "medium"}
+        vstream.options = {"crf": "22", "preset": "veryfast"}
 
         astream = out.add_stream("aac", rate=SAMPLE_RATE)
         astream.layout = "stereo"
 
-        for i, img in enumerate(composed):
-            vf = av.VideoFrame.from_image(img)
-            vf.pts = i
+        def emit_frame(img: Image.Image) -> None:
+            nonlocal frame_idx, last_encoded_img
+            if frame_idx >= total_frames:
+                return
+            out_img = img
+            if title and frame_idx < title_end:
+                if frame_idx < fade_frames:
+                    alpha = (frame_idx + 1) / fade_frames
+                elif frame_idx > title_end - fade_frames:
+                    alpha = (title_end - frame_idx) / fade_frames
+                else:
+                    alpha = 1.0
+                out_img = _draw_title_overlay(img, title, alpha)
+
+            last_encoded_img = out_img
+            vf = av.VideoFrame.from_image(out_img)
+            vf.pts = frame_idx
             for pkt in vstream.encode(vf):
                 out.mux(pkt)
-            if progress_cb and i % 15 == 0:
-                pct = 0.70 + 0.22 * (i / max(1, total_frames))
-                progress_cb(pct, f"正在編碼影格 {i + 1}/{total_frames}…")
+            frame_idx += 1
+            if progress_cb and frame_idx % 10 == 0:
+                pct = 0.16 + 0.74 * (frame_idx / max(1, total_frames))
+                progress_cb(pct, f"正在編碼影格 {frame_idx}/{total_frames}…")
+
+        prev_tail: list[Image.Image] = []
+        for si, seg in enumerate(segments):
+            if progress_cb:
+                pct = 0.16 + 0.74 * (frame_idx / max(1, total_frames))
+                progress_cb(pct, f"正在處理並編碼第 {si + 1}/{len(segments)} 段：{seg.info.path.name}")
+
+            tail_needed = int(seg.meta.get("trans_out", 0)) if si < len(segments) - 1 else 0
+            new_tail: list[Image.Image] = []
+            overlap_total = len(prev_tail)
+            blend_idx = 0
+            seg_total = seg.frames_count
+
+            for fi, img in enumerate(_iter_segment_frames(seg, target_w, target_h, fps, spec.style)):
+                if blend_idx < overlap_total:
+                    blended = _blend_frames(
+                        prev_tail[blend_idx],
+                        img,
+                        (blend_idx + 1) / (overlap_total + 1),
+                        spec.transition,
+                    )
+                    emit_frame(blended)
+                    blend_idx += 1
+                    continue
+
+                if tail_needed > 0 and fi >= seg_total - tail_needed:
+                    new_tail.append(img)
+                else:
+                    emit_frame(img)
+
+            # Flush any unconsumed tail frames (defensive guard)
+            while blend_idx < overlap_total:
+                emit_frame(prev_tail[blend_idx])
+                blend_idx += 1
+            prev_tail = new_tail
+
+        # Flush any trailing frames if segment counts fell short
+        for img in prev_tail:
+            emit_frame(img)
+        if last_encoded_img is None:
+            last_encoded_img = Image.new("RGB", (target_w, target_h), (20, 20, 20))
+        while frame_idx < total_frames:
+            emit_frame(last_encoded_img)
 
         for pkt in vstream.encode():
             out.mux(pkt)
@@ -760,7 +815,6 @@ def render_short_video(
         # Mux audio in 1024-sample AAC frames
         chunk_samples = 1024
         bytes_per_sample_frame = CHANNELS * 2
-        total_audio_frames = len(pcm_bytes) // bytes_per_sample_frame
         pts = 0
         offset = 0
         while offset < len(pcm_bytes):
