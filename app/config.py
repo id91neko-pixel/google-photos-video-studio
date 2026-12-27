@@ -68,6 +68,10 @@ class Settings:
         return self.data_dir / "outputs"
 
     @property
+    def music_dir(self) -> Path:
+        return self.data_dir / "music"
+
+    @property
     def token_file(self) -> Path:
         return self.data_dir / "google_tokens.json"
 
@@ -76,6 +80,7 @@ class Settings:
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
+        self.music_dir.mkdir(parents=True, exist_ok=True)
 
     @property
     def oauth_configured(self) -> bool:

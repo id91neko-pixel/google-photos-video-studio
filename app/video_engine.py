@@ -56,6 +56,29 @@ class MediaInfo:
         }
 
 
+TRANSITIONS: list[dict] = [
+    {"id": "crossfade", "name": "淡入淡出", "short": "淡入", "icon": "◐"},
+    {"id": "slide_left", "name": "左滑切換", "short": "左滑", "icon": "←"},
+    {"id": "slide_right", "name": "右滑切換", "short": "右滑", "icon": "→"},
+    {"id": "wipe_left", "name": "向左擦除", "short": "擦除", "icon": "▤"},
+    {"id": "zoom_in", "name": "縮放推進", "short": "縮放", "icon": "⊕"},
+    {"id": "fade_black", "name": "黑場過渡", "short": "黑場", "icon": "▪"},
+    {"id": "cut", "name": "俐落硬切", "short": "硬切", "icon": "│"},
+]
+
+
+@dataclass
+class ClipSpec:
+    path: Path
+    duration_sec: float | None = None
+    trim_start: float = 0.0
+    speed: float = 1.0
+    original_volume: float = 1.0
+    caption: str = ""
+    transition_after: str | None = None
+    transition_duration: float = 0.35
+
+
 @dataclass
 class EditSpec:
     media_paths: list[Path]
@@ -63,10 +86,14 @@ class EditSpec:
     duration: float = 5.0
     aspect_ratio: str = "auto"  # "auto" | "9:16" | "16:9" | "1:1"
     style: str = "dynamic"  # "dynamic" | "story" | "clean_blur"
-    transition: str = "crossfade"  # "crossfade" | "slide" | "cut"
+    transition: str = "crossfade"  # default transition id
     title_text: str = ""
     audio_mode: str = "keep_fade"  # "keep_fade" | "mute"
     fps: int = 30
+    clip_specs: list[ClipSpec] | None = None
+    bgm_path: Path | None = None
+    bgm_volume: float = 0.55
+    original_volume: float = 1.0
 
 
 @dataclass
@@ -562,7 +589,7 @@ def _blend_frames(img_a: Image.Image, img_b: Image.Image, t: float, transition: 
     t = max(0.0, min(1.0, t))
     if transition == "cut":
         return img_b if t >= 0.5 else img_a
-    if transition == "slide":
+    if transition in ("slide", "slide_left"):
         eased = _ease_out_cubic(t)
         w, h = img_a.size
         shift = int(round(w * eased))
@@ -570,6 +597,34 @@ def _blend_frames(img_a: Image.Image, img_b: Image.Image, t: float, transition: 
         canvas.paste(img_a, (-shift, 0))
         canvas.paste(img_b, (w - shift, 0))
         return canvas
+    if transition == "slide_right":
+        eased = _ease_out_cubic(t)
+        w, h = img_a.size
+        shift = int(round(w * eased))
+        canvas = Image.new("RGB", (w, h))
+        canvas.paste(img_a, (shift, 0))
+        canvas.paste(img_b, (-w + shift, 0))
+        return canvas
+    if transition == "wipe_left":
+        eased = _ease_in_out(t)
+        w, h = img_a.size
+        split = max(0, min(w, int(round(w * (1.0 - eased)))))
+        canvas = img_a.copy()
+        if split < w:
+            crop_b = img_b.crop((split, 0, w, h))
+            canvas.paste(crop_b, (split, 0))
+        return canvas
+    if transition == "zoom_in":
+        eased = _ease_in_out(t)
+        w, h = img_a.size
+        zoom_a = _cover_crop(img_a, w, h, zoom=1.0 + 0.25 * eased)
+        zoom_b = _cover_crop(img_b, w, h, zoom=1.18 - 0.18 * eased)
+        return Image.blend(zoom_a, zoom_b, eased)
+    if transition == "fade_black":
+        black = Image.new("RGB", img_a.size, (0, 0, 0))
+        if t < 0.5:
+            return Image.blend(img_a, black, _ease_in_out(t * 2.0))
+        return Image.blend(black, img_b, _ease_in_out((t - 0.5) * 2.0))
     return Image.blend(img_a, img_b, _ease_in_out(t))
 
 
@@ -619,76 +674,182 @@ def _draw_title_overlay(img: Image.Image, text: str, alpha: float) -> Image.Imag
     return Image.alpha_composite(base, overlay).convert("RGB")
 
 
-def _extract_audio_pcm(segments: list[Segment], total_duration: float, audio_mode: str) -> bytes:
-    """Return exact stereo s16le PCM bytes at 44100Hz for total_duration."""
-    total_frames = int(round(total_duration * SAMPLE_RATE))
-    total_samples = total_frames * CHANNELS
-
-    if audio_mode == "mute":
-        return bytes(total_samples * 2)
-
-    vid_seg = next((s for s in segments if s.info.kind == "video" and s.info.has_audio), None)
-    if vid_seg is None:
-        return bytes(total_samples * 2)
-
+def _decode_audio_slice_pcm(
+    path: Path,
+    start_sec: float,
+    needed_bytes: int,
+    loop: bool = False,
+) -> bytes:
+    """Decode audio from any container supported by PyAV into stereo s16le 44100Hz PCM bytes."""
     raw_chunks = bytearray()
     try:
-        with av.open(str(vid_seg.info.path)) as container:
-            astream = next(
-                (s for s in container.streams if s.type == "audio" and s.codec_context is not None),
-                None,
-            )
-            if astream is None:
-                return bytes(total_samples * 2)
-
-            try:
-                container.seek(int(vid_seg.start_sec * av.time_base))
-            except Exception:
-                pass
-
-            resampler = av.AudioResampler(format="s16", layout="stereo", rate=SAMPLE_RATE)
-            tb = float(astream.time_base) if astream.time_base else 1.0 / SAMPLE_RATE
-
-            for frame in container.decode(audio=astream.index):
-                ts = float(frame.pts * tb) if frame.pts is not None else vid_seg.start_sec
-                if ts + 0.05 < vid_seg.start_sec:
-                    continue
-                for out_frame in resampler.resample(frame):
-                    raw_chunks.extend(bytes(out_frame.planes[0]))
-                if len(raw_chunks) >= total_samples * 2:
+        while len(raw_chunks) < needed_bytes:
+            prev_len = len(raw_chunks)
+            with av.open(str(path)) as container:
+                astream = next(
+                    (s for s in container.streams if s.type == "audio" and s.codec_context is not None),
+                    None,
+                )
+                if astream is None:
                     break
+                if start_sec > 0 and prev_len == 0:
+                    try:
+                        container.seek(int(start_sec * av.time_base))
+                    except Exception:
+                        pass
+                resampler = av.AudioResampler(format="s16", layout="stereo", rate=SAMPLE_RATE)
+                tb = float(astream.time_base) if astream.time_base else 1.0 / SAMPLE_RATE
+                for frame in container.decode(audio=astream.index):
+                    ts = float(frame.pts * tb) if frame.pts is not None else start_sec
+                    if prev_len == 0 and start_sec > 0 and ts + 0.05 < start_sec:
+                        continue
+                    for out_frame in resampler.resample(frame):
+                        raw_chunks.extend(bytes(out_frame.planes[0]))
+                    if len(raw_chunks) >= needed_bytes:
+                        break
+            if not loop or len(raw_chunks) == prev_len:
+                break
     except Exception:
-        return bytes(total_samples * 2)
+        pass
+    if len(raw_chunks) >= needed_bytes:
+        return bytes(raw_chunks[:needed_bytes])
+    return bytes(raw_chunks) + bytes(needed_bytes - len(raw_chunks))
 
-    if not raw_chunks:
-        return bytes(total_samples * 2)
 
+def _extract_audio_pcm(
+    segments: list[Segment],
+    total_duration: float,
+    audio_mode: str,
+    bgm_path: Path | None = None,
+    bgm_volume: float = 0.55,
+    original_volume: float = 1.0,
+) -> bytes:
+    """Return mixed stereo s16le PCM bytes at 44100Hz (original audio + optional BGM)."""
+    total_frames = int(round(total_duration * SAMPLE_RATE))
+    total_samples = total_frames * CHANNELS
     needed_bytes = total_samples * 2
-    if len(raw_chunks) > needed_bytes:
-        pcm_bytes = bytes(raw_chunks[:needed_bytes])
-    else:
-        pcm_bytes = bytes(raw_chunks) + bytes(needed_bytes - len(raw_chunks))
 
-    samples = array.array("h")
-    samples.frombytes(pcm_bytes)
+    if audio_mode == "mute" and bgm_path is None:
+        return bytes(needed_bytes)
 
-    fade_in = min(int(0.35 * SAMPLE_RATE), total_frames // 3)
-    fade_out = min(int(0.45 * SAMPLE_RATE), total_frames // 3)
+    mix_accum = array.array("f", [0.0]) * total_samples
+    has_any = False
 
-    for i in range(fade_in):
-        gain = i / max(1, fade_in)
-        base_idx = i * CHANNELS
-        samples[base_idx] = int(samples[base_idx] * gain)
-        samples[base_idx + 1] = int(samples[base_idx + 1] * gain)
+    # 1. Original video audio aligned to each video segment's timeline position
+    if audio_mode != "mute" and original_volume > 0.01:
+        # Compute start frame offset for each segment (accounting for transition overlaps)
+        timeline_cursor_frames = 0
+        fps_guess = 30.0
+        if segments and segments[0].meta.get("fps"):
+            fps_guess = float(segments[0].meta["fps"])
+        for si, seg in enumerate(segments):
+            seg_vis = int(seg.meta.get("visible_frames", seg.frames_count))
+            if seg.info.kind == "video" and seg.info.has_audio:
+                seg_vol = float(seg.meta.get("original_volume", 1.0)) * float(original_volume)
+                if seg_vol > 0.01:
+                    seg_start_sample = int(round((timeline_cursor_frames / fps_guess) * SAMPLE_RATE)) * CHANNELS
+                    seg_dur_sec = seg.frames_count / fps_guess
+                    seg_need_bytes = max(0, int(round(seg_dur_sec * SAMPLE_RATE)) * CHANNELS * 2)
+                    pcm = _decode_audio_slice_pcm(seg.info.path, seg.start_sec, seg_need_bytes, loop=False)
+                    if any(pcm):
+                        has_any = True
+                        src = array.array("h")
+                        src.frombytes(pcm)
+                        seg_frames = len(src) // CHANNELS
+                        s_fade = min(int(0.18 * SAMPLE_RATE), seg_frames // 4)
+                        limit = min(len(src), total_samples - seg_start_sample)
+                        for idx in range(0, max(0, limit)):
+                            fi = idx // CHANNELS
+                            env = 1.0
+                            if s_fade > 0:
+                                if fi < s_fade:
+                                    env = fi / s_fade
+                                elif fi > seg_frames - s_fade:
+                                    env = max(0.0, (seg_frames - 1 - fi) / s_fade)
+                            mix_accum[seg_start_sample + idx] += src[idx] * seg_vol * env
+            timeline_cursor_frames += seg_vis
 
-    for i in range(fade_out):
-        gain = (fade_out - 1 - i) / max(1, fade_out)
-        frame_i = total_frames - fade_out + i
-        base_idx = frame_i * CHANNELS
-        samples[base_idx] = int(samples[base_idx] * gain)
-        samples[base_idx + 1] = int(samples[base_idx + 1] * gain)
+    # 2. Optional Background Music (looped to fill total duration)
+    if bgm_path is not None and bgm_path.is_file() and bgm_volume > 0.01:
+        bgm_pcm = _decode_audio_slice_pcm(bgm_path, 0.0, needed_bytes, loop=True)
+        if any(bgm_pcm):
+            has_any = True
+            bgm_samples = array.array("h")
+            bgm_samples.frombytes(bgm_pcm)
+            vol = float(bgm_volume)
+            limit = min(len(bgm_samples), total_samples)
+            for idx in range(limit):
+                mix_accum[idx] += bgm_samples[idx] * vol
 
-    return samples.tobytes()
+    if not has_any:
+        return bytes(needed_bytes)
+
+    fade_in = min(int(0.4 * SAMPLE_RATE), total_frames // 3)
+    fade_out = min(int(0.65 * SAMPLE_RATE), total_frames // 3)
+    out = array.array("h", [0]) * total_samples
+    for fi in range(total_frames):
+        env = 1.0
+        if fade_in > 0 and fi < fade_in:
+            env = fi / fade_in
+        elif fade_out > 0 and fi >= total_frames - fade_out:
+            env = (total_frames - 1 - fi) / fade_out
+        base = fi * CHANNELS
+        for ch in (0, 1):
+            v = int(max(-32767.0, min(32767.0, mix_accum[base + ch] * env)))
+            out[base + ch] = v
+    return out.tobytes()
+
+
+def _build_custom_timeline(
+    infos: list[MediaInfo],
+    clip_specs: list[ClipSpec],
+    default_transition: str,
+    fps: int,
+) -> tuple[list[Segment], int]:
+    """Build exact timeline segments from per-clip Filmora editor settings."""
+    n = len(clip_specs)
+    segments: list[Segment] = []
+    total_visible_frames = 0
+
+    for i, (m, cs) in enumerate(zip(infos, clip_specs)):
+        default_dur = min(m.duration, 4.0) if m.kind == "video" else 3.0
+        dur = float(cs.duration_sec) if cs.duration_sec and cs.duration_sec > 0 else default_dur
+        dur = max(0.8, min(30.0, dur))
+        start_s = max(0.0, float(cs.trim_start or 0.0))
+        if m.kind == "video":
+            if start_s >= m.duration - 0.3:
+                start_s = max(0.0, m.duration - 1.0)
+            max_avail = max(0.5, m.duration - start_s)
+            dur = min(dur, max_avail)
+
+        vis_frames = max(8, int(round(dur * fps)))
+        trans_id = (cs.transition_after or default_transition or "crossfade").strip()
+        if i < n - 1 and trans_id != "cut":
+            t_dur = max(0.15, min(1.2, float(cs.transition_duration or 0.35)))
+            t_frames = min(int(round(t_dur * fps)), max(2, vis_frames // 3))
+        else:
+            t_frames = 0
+
+        segments.append(
+            Segment(
+                info=m,
+                frames_count=vis_frames + t_frames,
+                start_sec=start_s,
+                zoom_dir=1 if i % 2 == 0 else -1,
+                pan_dir=1 if (i // 2) % 2 == 0 else -1,
+                meta={
+                    "trans_out": t_frames,
+                    "trans_type": trans_id,
+                    "visible_frames": vis_frames,
+                    "caption": (cs.caption or "").strip(),
+                    "original_volume": max(0.0, min(1.5, float(cs.original_volume))),
+                    "fps": fps,
+                },
+            )
+        )
+        total_visible_frames += vis_frames
+
+    return segments, max(1, total_visible_frames)
 
 
 def render_short_video(
@@ -696,28 +857,44 @@ def render_short_video(
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict:
     """Render an edited MP4 video from photos and/or videos using streaming encoding."""
-    if not spec.media_paths:
+    if not spec.media_paths and not spec.clip_specs:
         raise ValueError("請至少提供 1 個照片或影片素材。")
 
     if progress_cb:
         progress_cb(0.05, "正在分析素材尺寸、方向與音訊…")
 
-    infos = [probe_media(p) for p in spec.media_paths]
+    fps = max(15, min(60, int(spec.fps)))
+    if spec.clip_specs:
+        infos = [probe_media(cs.path) for cs in spec.clip_specs]
+        segments, total_frames = _build_custom_timeline(infos, spec.clip_specs, spec.transition, fps)
+        duration = total_frames / fps
+    else:
+        infos = [probe_media(p) for p in spec.media_paths]
+        duration = max(2.0, min(60.0, float(spec.duration)))
+        total_frames = int(round(duration * fps))
+        trans_frames = min(int(round(0.28 * fps)), 10)
+        segments = _build_timeline(infos, spec, total_frames, trans_frames)
+        for seg in segments:
+            seg.meta.setdefault("trans_type", spec.transition)
+            seg.meta.setdefault("fps", fps)
+            seg.meta.setdefault("original_volume", 1.0)
+            seg.meta.setdefault("caption", "")
+
     target_w, target_h = _resolve_canvas_size(infos, spec.aspect_ratio)
     target_w -= target_w % 2
     target_h -= target_h % 2
 
-    fps = max(15, min(60, int(spec.fps)))
-    duration = max(2.0, min(60.0, float(spec.duration)))
-    total_frames = int(round(duration * fps))
-    trans_frames = min(int(round(0.22 * fps)), 8)
-
-    segments = _build_timeline(infos, spec, total_frames, trans_frames)
-
     if progress_cb:
-        progress_cb(0.12, "正在抽取並混音音訊軌道…")
+        progress_cb(0.12, "正在抽取並混音音訊軌道（含背景音樂）…")
 
-    pcm_bytes = _extract_audio_pcm(segments, total_frames / fps, spec.audio_mode)
+    pcm_bytes = _extract_audio_pcm(
+        segments,
+        total_frames / fps,
+        spec.audio_mode,
+        bgm_path=spec.bgm_path,
+        bgm_volume=spec.bgm_volume,
+        original_volume=spec.original_volume,
+    )
 
     title = spec.title_text.strip()
     title_end = min(total_frames, int(round(min(duration * 0.55, 2.6) * fps))) if title else 0
@@ -742,7 +919,7 @@ def render_short_video(
         astream = out.add_stream("aac", rate=SAMPLE_RATE)
         astream.layout = "stereo"
 
-        def emit_frame(img: Image.Image) -> None:
+        def emit_frame(img: Image.Image, caption: str = "") -> None:
             nonlocal frame_idx, last_encoded_img
             if frame_idx >= total_frames:
                 return
@@ -754,7 +931,9 @@ def render_short_video(
                     alpha = (title_end - frame_idx) / fade_frames
                 else:
                     alpha = 1.0
-                out_img = _draw_title_overlay(img, title, alpha)
+                out_img = _draw_title_overlay(out_img, title, alpha)
+            elif caption:
+                out_img = _draw_title_overlay(out_img, caption, 0.92)
 
             last_encoded_img = out_img
             vf = av.VideoFrame.from_image(out_img)
@@ -767,12 +946,14 @@ def render_short_video(
                 progress_cb(pct, f"正在編碼影格 {frame_idx}/{total_frames}…")
 
         prev_tail: list[Image.Image] = []
+        prev_trans_type: str = spec.transition
         for si, seg in enumerate(segments):
             if progress_cb:
                 pct = 0.16 + 0.74 * (frame_idx / max(1, total_frames))
                 progress_cb(pct, f"正在處理並編碼第 {si + 1}/{len(segments)} 段：{seg.info.path.name}")
 
             tail_needed = int(seg.meta.get("trans_out", 0)) if si < len(segments) - 1 else 0
+            seg_caption = str(seg.meta.get("caption", "") or "")
             new_tail: list[Image.Image] = []
             overlap_total = len(prev_tail)
             blend_idx = 0
@@ -784,24 +965,23 @@ def render_short_video(
                         prev_tail[blend_idx],
                         img,
                         (blend_idx + 1) / (overlap_total + 1),
-                        spec.transition,
+                        prev_trans_type,
                     )
-                    emit_frame(blended)
+                    emit_frame(blended, seg_caption if blend_idx >= overlap_total // 2 else "")
                     blend_idx += 1
                     continue
 
                 if tail_needed > 0 and fi >= seg_total - tail_needed:
                     new_tail.append(img)
                 else:
-                    emit_frame(img)
+                    emit_frame(img, seg_caption)
 
-            # Flush any unconsumed tail frames (defensive guard)
             while blend_idx < overlap_total:
                 emit_frame(prev_tail[blend_idx])
                 blend_idx += 1
             prev_tail = new_tail
+            prev_trans_type = str(seg.meta.get("trans_type", spec.transition))
 
-        # Flush any trailing frames if segment counts fell short
         for img in prev_tail:
             emit_frame(img)
         if last_encoded_img is None:
@@ -846,6 +1026,7 @@ def render_short_video(
             "frames": s.frames_count,
             "visible_sec": round(s.meta.get("visible_frames", s.frames_count) / fps, 2),
             "start_sec": round(s.start_sec, 2),
+            "transition_after": s.meta.get("trans_type", spec.transition),
         }
         for s in segments
     ]

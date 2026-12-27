@@ -17,9 +17,19 @@ from app.config import ROOT_DIR, settings
 from app.gdrive_service import gdrive_service
 from app.google_photos_mcp import google_photos_service
 from app.mcp_server import handle_mcp_jsonrpc
-from app.video_engine import EditSpec, generate_thumbnail, probe_media, render_short_video
+from app.music_library import AUDIO_EXTENSIONS, MusicLibrary
+from app.video_engine import (
+    TRANSITIONS,
+    ClipSpec,
+    EditSpec,
+    generate_thumbnail,
+    probe_media,
+    render_short_video,
+)
 
-app = FastAPI(title="Google 相簿短片剪輯室", version="1.0.0")
+music_library = MusicLibrary(settings.music_dir)
+
+app = FastAPI(title="Google 相簿短片剪輯室 Pro", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -64,6 +74,7 @@ def _register_media_path(path: Path, source: str) -> dict:
         "has_audio": info.has_audio,
         "rotation": info.rotation,
         "thumbnail_url": f"/api/thumbnails/{thumb_name}",
+        "file_url": f"/api/media/{media_id}/file",
     }
     MEDIA_ITEMS.append(item)
     return item
@@ -80,8 +91,20 @@ class ReorderRequest(BaseModel):
     order: list[str]
 
 
+class ClipInput(BaseModel):
+    media_id: str
+    duration_sec: float | None = Field(default=None, ge=0.8, le=30.0)
+    trim_start: float = Field(default=0.0, ge=0.0)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    original_volume: float = Field(default=1.0, ge=0.0, le=1.5)
+    caption: str = ""
+    transition_after: str | None = None
+    transition_duration: float = Field(default=0.35, ge=0.15, le=1.2)
+
+
 class RenderRequest(BaseModel):
     media_ids: list[str] | None = None
+    timeline_clips: list[ClipInput] | None = None
     output_filename: str = "短片剪輯.mp4"
     duration: float = Field(default=5.0, ge=2.0, le=60.0)
     aspect_ratio: str = "auto"
@@ -89,6 +112,9 @@ class RenderRequest(BaseModel):
     transition: str = "crossfade"
     title_text: str = ""
     audio_mode: str = "keep_fade"
+    bgm_id: str | None = None
+    bgm_volume: float = Field(default=0.55, ge=0.0, le=1.5)
+    original_volume: float = Field(default=1.0, ge=0.0, le=1.5)
     fps: int = Field(default=30, ge=15, le=60)
     upload_to_gdrive: bool = True
 
@@ -251,6 +277,65 @@ async def clear_media():
     return {"items": []}
 
 
+@app.get("/api/media/{media_id}/file")
+async def get_media_file(media_id: str):
+    for item in MEDIA_ITEMS:
+        if item["id"] == media_id:
+            target = Path(item["path"])
+            if target.is_file():
+                return FileResponse(str(target))
+    raise HTTPException(status_code=404, detail="找不到指定的媒體檔案")
+
+
+@app.get("/api/transitions")
+async def list_transitions():
+    return {"transitions": TRANSITIONS}
+
+
+@app.get("/api/music")
+async def list_music():
+    return {"tracks": music_library.list_tracks()}
+
+
+@app.post("/api/music/upload")
+async def upload_music(file: UploadFile = File(...)):
+    safe = _sanitize_name(file.filename or "music.mp3")
+    ext = Path(safe).suffix.lower()
+    if ext not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"不支援的音訊格式：{ext}")
+    track_id = f"custom_{uuid.uuid4().hex[:6]}_{Path(safe).stem}"
+    dest = settings.music_dir / f"{track_id}{ext}"
+    content = await file.read()
+    dest.write_bytes(content)
+    return {
+        "track": {
+            "id": track_id,
+            "name": Path(safe).stem,
+            "mood": "自訂上傳音樂",
+            "bpm": 0,
+            "duration_sec": 0,
+            "color": "#10b981",
+            "kind": "custom",
+            "audio_url": f"/api/music/{track_id}/audio",
+        }
+    }
+
+
+@app.get("/api/music/{track_id}/audio")
+async def get_music_audio(track_id: str):
+    path = await asyncio.to_thread(music_library.get_track_path, track_id)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="找不到指定的背景音樂")
+    return FileResponse(str(path))
+
+
+@app.delete("/api/music/{track_id}")
+async def delete_music(track_id: str):
+    if music_library.delete_custom_track(track_id):
+        return {"deleted": track_id}
+    raise HTTPException(status_code=404, detail="只能刪除自訂上傳的音樂")
+
+
 @app.get("/api/thumbnails/{filename}")
 async def get_thumbnail(filename: str):
     target = settings.thumbs_dir / Path(filename).name
@@ -296,14 +381,40 @@ def _run_render_job(job_id: str, spec: EditSpec, upload_to_gdrive: bool) -> None
 
 @app.post("/api/render")
 async def start_render(req: RenderRequest):
-    if req.media_ids:
-        by_id = {item["id"]: item for item in MEDIA_ITEMS}
+    by_id = {item["id"]: item for item in MEDIA_ITEMS}
+    clip_specs: list[ClipSpec] | None = None
+    selected: list[dict] = []
+
+    if req.timeline_clips:
+        clip_specs = []
+        for c in req.timeline_clips:
+            item = by_id.get(c.media_id)
+            if not item:
+                continue
+            selected.append(item)
+            clip_specs.append(
+                ClipSpec(
+                    path=Path(item["path"]),
+                    duration_sec=c.duration_sec,
+                    trim_start=c.trim_start,
+                    speed=c.speed,
+                    original_volume=c.original_volume,
+                    caption=c.caption,
+                    transition_after=c.transition_after,
+                    transition_duration=c.transition_duration,
+                )
+            )
+    elif req.media_ids:
         selected = [by_id[mid] for mid in req.media_ids if mid in by_id]
     else:
         selected = list(MEDIA_ITEMS)
 
     if not selected:
         raise HTTPException(status_code=400, detail="請先匯入或上傳至少 1 個照片／影片素材。")
+
+    bgm_path: Path | None = None
+    if req.bgm_id:
+        bgm_path = await asyncio.to_thread(music_library.get_track_path, req.bgm_id)
 
     safe_name = _sanitize_name(req.output_filename)
     if not safe_name.lower().endswith(".mp4"):
@@ -330,6 +441,10 @@ async def start_render(req: RenderRequest):
         title_text=req.title_text,
         audio_mode=req.audio_mode,
         fps=req.fps,
+        clip_specs=clip_specs,
+        bgm_path=bgm_path,
+        bgm_volume=req.bgm_volume,
+        original_volume=req.original_volume,
     )
     asyncio.create_task(asyncio.to_thread(_run_render_job, job_id, spec, req.upload_to_gdrive))
     return {"job_id": job_id, "status": "queued"}

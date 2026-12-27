@@ -1,18 +1,51 @@
 (() => {
+  const DEFAULT_TRANSITIONS = [
+    { id: "crossfade", name: "淡入淡出", short: "淡入", icon: "◐" },
+    { id: "slide_left", name: "左滑切換", short: "左滑", icon: "←" },
+    { id: "slide_right", name: "右滑切換", short: "右滑", icon: "→" },
+    { id: "wipe_left", name: "向左擦除", short: "擦除", icon: "▤" },
+    { id: "zoom_in", name: "縮放推進", short: "縮放", icon: "⊕" },
+    { id: "fade_black", name: "黑場過渡", short: "黑場", icon: "▪" },
+    { id: "cut", name: "俐落硬切", short: "硬切", icon: "│" },
+  ];
+
   const state = {
-    aspect_ratio: "auto",
+    aspect_ratio: "9:16",
     style: "dynamic",
-    transition: "crossfade",
-    audio_mode: "keep_fade",
     pickerSessionId: null,
-    media: [],
+    media: [], // library items from /api/media
+    timeline: [], // [{ uid, media_id, duration_sec, trim_start, original_volume, caption, transition_after, transition_duration }]
+    transitions: DEFAULT_TRANSITIONS,
+    musicTracks: [],
+    selectedBgmId: null,
+    previewingBgmId: null,
+    bgmVolume: 0.55,
+    originalVolume: 1.0,
+    pxPerSec: 32,
+    selectedType: null, // "clip" | "trans" | null
+    selectedIndex: -1,
+    playheadSec: 0,
+    isPlaying: false,
+    playTimer: null,
+    lastTickMs: 0,
   };
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
+  const uid = () => `c_${Math.random().toString(36).slice(2, 9)}`;
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function setFeedback(msg, isError = false) {
     const el = $("#source-feedback");
+    if (!el) return;
     el.textContent = msg || "";
     el.classList.toggle("error", Boolean(isError));
   }
@@ -20,13 +53,45 @@
   async function api(url, options = {}) {
     const res = await fetch(url, options);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.detail || `請求失敗 (${res.status})`);
-    }
+    if (!res.ok) throw new Error(data.detail || `請求失敗 (${res.status})`);
     return data;
   }
 
-  // --- Status & Setup drawer ---
+  function getMediaById(id) {
+    return state.media.find((m) => m.id === id) || null;
+  }
+
+  function getTransInfo(id) {
+    return state.transitions.find((t) => t.id === id) || state.transitions[0];
+  }
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const mins = Math.floor(s / 60);
+    const rem = (s % 60).toFixed(1).padStart(4, "0");
+    return `${String(mins).padStart(2, "0")}:${rem}`;
+  }
+
+  function getTotalDuration() {
+    return state.timeline.reduce((acc, c) => acc + Number(c.duration_sec || 0), 0);
+  }
+
+  function makeClipFromMedia(item) {
+    const isVid = item.kind === "video";
+    const dur = isVid ? Math.min(Math.max(1.5, Number(item.duration) || 4), 5.0) : 3.0;
+    return {
+      uid: uid(),
+      media_id: item.id,
+      duration_sec: Math.round(dur * 2) / 2,
+      trim_start: 0.0,
+      original_volume: 1.0,
+      caption: "",
+      transition_after: "crossfade",
+      transition_duration: 0.35,
+    };
+  }
+
+  // --- Status & Setup ---
   async function loadStatus() {
     try {
       const data = await api("/api/status");
@@ -47,7 +112,7 @@
 
       const gdChip = $("#status-gdrive");
       if (gd.connected) {
-        gdChip.textContent = `硬碟：${gd.mode === "gdrive_cli" ? "CLI 已連線" : "已連線"}`;
+        gdChip.textContent = `硬碟：${gd.mode === "gdrive_cli" ? "CLI" : "已連線"}`;
         gdChip.className = "status-chip ok";
       } else {
         gdChip.textContent = "硬碟：未連線";
@@ -57,18 +122,16 @@
       $("#setup-gphotos-note").textContent = gp.api_note;
       $("#setup-redirect").textContent = gp.redirect_uri;
       $("#setup-folder-name").textContent = gd.output_folder_name || "google 相簿影片生成器";
-      if (gd.output_folder_url) {
-        $("#setup-folder-link").href = gd.output_folder_url;
-      }
+      if (gd.output_folder_url) $("#setup-folder-link").href = gd.output_folder_url;
       $("#setup-mcp-url").textContent = `${window.location.origin}/mcp`;
       $("#setup-ext-mcp").textContent = gp.external_mcp_configured
         ? `外部 MCP 橋接：${gp.external_mcp_url}`
-        : "外部 MCP 橋接：未設定（可於 .env 設定 EXTERNAL_GPHOTOS_MCP_URL）";
+        : "外部 MCP 橋接：未設定";
 
       if (gd.connected) {
         loadDriveFolders();
       } else {
-        $("#gdrive-folder-select").innerHTML = `<option value="">尚未連接 Google 雲端硬碟</option>`;
+        $("#gdrive-folder-select").innerHTML = `<option value="">尚未連接雲端硬碟</option>`;
       }
     } catch (err) {
       setFeedback(`狀態讀取失敗：${err.message}`, true);
@@ -86,120 +149,780 @@
       sel.innerHTML = data.folders
         .map((f) => `<option value="${f.id}">${escapeHtml(f.name)}</option>`)
         .join("");
-    } catch (err) {
+    } catch {
       $("#gdrive-folder-select").innerHTML = `<option value="">載入失敗</option>`;
     }
   }
 
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+  // --- Transitions & Music ---
+  async function loadTransitions() {
+    try {
+      const data = await api("/api/transitions");
+      if (Array.isArray(data.transitions) && data.transitions.length) {
+        state.transitions = data.transitions;
+      }
+    } catch {
+      // keep default
+    }
+    renderTransitionLibrary();
+    renderInspectorTransOptions();
   }
 
-  // --- Media List Rendering ---
-  async function loadMedia() {
-    const data = await api("/api/media");
-    state.media = data.items || [];
-    renderMediaList();
+  function renderTransitionLibrary() {
+    const grid = $("#transition-grid");
+    const activeId =
+      state.selectedType === "trans" && state.timeline[state.selectedIndex]
+        ? state.timeline[state.selectedIndex].transition_after
+        : null;
+    grid.innerHTML = state.transitions
+      .map(
+        (t) => `
+        <button type="button" class="trans-card ${t.id === activeId ? "active" : ""}" data-trans-id="${t.id}">
+          <span class="trans-icon">${t.icon}</span>
+          <span class="trans-label">${escapeHtml(t.name)}</span>
+        </button>`
+      )
+      .join("");
+
+    grid.querySelectorAll(".trans-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tid = btn.dataset.transId;
+        if (state.selectedType === "trans" && state.timeline[state.selectedIndex]) {
+          state.timeline[state.selectedIndex].transition_after = tid;
+          setFeedback(`已將轉場設為「${getTransInfo(tid).name}」`);
+        } else if (state.timeline.length >= 2) {
+          // If no junction selected, apply to first junction (or selected clip's outgoing junction)
+          const idx =
+            state.selectedType === "clip" && state.selectedIndex < state.timeline.length - 1
+              ? state.selectedIndex
+              : 0;
+          state.timeline[idx].transition_after = tid;
+          state.selectedType = "trans";
+          state.selectedIndex = idx;
+          setFeedback(`已插入「${getTransInfo(tid).name}」轉場到第 ${idx + 1} 與第 ${idx + 2} 段之間`);
+        } else {
+          setFeedback("請先匯入至少 2 段素材才能插入轉場。", true);
+          return;
+        }
+        renderAll();
+      });
+    });
   }
 
-  function renderMediaList() {
-    const list = $("#media-list");
-    $("#media-count").textContent = state.media.length;
-    if (!state.media.length) {
-      list.innerHTML = `<p class="empty-state">尚未匯入素材。請從上方 Google 相簿、雲端硬碟或手機相簿加入照片與影片。</p>`;
+  function renderInspectorTransOptions() {
+    const box = $("#insp-trans-options");
+    if (!box) return;
+    const activeId =
+      state.selectedType === "trans" && state.timeline[state.selectedIndex]
+        ? state.timeline[state.selectedIndex].transition_after
+        : null;
+    box.innerHTML = state.transitions
+      .map(
+        (t) => `
+        <button type="button" class="trans-pill ${t.id === activeId ? "active" : ""}" data-trans-id="${t.id}">
+          ${t.icon} ${escapeHtml(t.name)}
+        </button>`
+      )
+      .join("");
+    box.querySelectorAll(".trans-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (state.selectedType !== "trans" || !state.timeline[state.selectedIndex]) return;
+        state.timeline[state.selectedIndex].transition_after = btn.dataset.transId;
+        renderAll();
+      });
+    });
+  }
+
+  async function loadMusic() {
+    try {
+      const data = await api("/api/music");
+      state.musicTracks = data.tracks || [];
+    } catch {
+      state.musicTracks = [];
+    }
+    renderMusicList();
+  }
+
+  function renderMusicList() {
+    const list = $("#music-list");
+    if (!state.musicTracks.length) {
+      list.innerHTML = `<p class="empty-hint">目前沒有可用的背景音樂。</p>`;
       return;
     }
-    list.innerHTML = state.media
-      .map((item, idx) => {
-        const tag = item.kind === "video" ? `影片 · ${item.duration}s` : "照片";
-        const srcLabel =
-          item.source === "google_photos"
-            ? "相簿"
-            : item.source === "google_drive"
-            ? "硬碟"
-            : "上傳";
+    list.innerHTML = state.musicTracks
+      .map((t) => {
+        const isActive = state.selectedBgmId === t.id;
+        const isPrev = state.previewingBgmId === t.id;
         return `
-          <div class="media-item" data-id="${item.id}">
-            <img class="media-thumb" src="${item.thumbnail_url}" alt="${escapeHtml(item.name)}" loading="lazy" />
-            <div class="media-meta">
-              <p class="media-name">${escapeHtml(item.name)}</p>
-              <p class="media-sub">${tag} · ${item.width}×${item.height} · ${srcLabel}</p>
+          <div class="music-card ${isActive ? "active" : ""}" data-id="${t.id}">
+            <div class="music-dot" style="background:${t.color || "#3b82f6"}"></div>
+            <div class="music-info">
+              <p class="music-name">${escapeHtml(t.name)}</p>
+              <p class="music-mood">${escapeHtml(t.mood)}${t.bpm ? ` · ${t.bpm} BPM` : ""}</p>
             </div>
-            <div class="media-actions">
-              <button type="button" class="icon-btn move-up" data-idx="${idx}" title="往前移" ${idx === 0 ? "disabled" : ""}>↑</button>
-              <button type="button" class="icon-btn move-down" data-idx="${idx}" title="往後移" ${idx === state.media.length - 1 ? "disabled" : ""}>↓</button>
-              <button type="button" class="icon-btn del remove-item" data-id="${item.id}" title="移除">×</button>
+            <div class="music-actions">
+              <button type="button" class="btn-secondary btn-sm music-prev-btn" data-id="${t.id}" title="試聽">${isPrev ? "■" : "▶"}</button>
+              <button type="button" class="btn-teal btn-sm music-use-btn" data-id="${t.id}">${isActive ? "使用中" : "套用"}</button>
             </div>
-          </div>
-        `;
+          </div>`;
       })
       .join("");
 
-    $$(".move-up").forEach((btn) =>
-      btn.addEventListener("click", () => moveItem(Number(btn.dataset.idx), -1))
-    );
-    $$(".move-down").forEach((btn) =>
-      btn.addEventListener("click", () => moveItem(Number(btn.dataset.idx), 1))
-    );
-    $$(".remove-item").forEach((btn) =>
+    const audioEl = $("#bgm-preview-audio");
+    list.querySelectorAll(".music-prev-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.id;
+        const track = state.musicTracks.find((t) => t.id === id);
+        if (!track) return;
+        if (state.previewingBgmId === id) {
+          audioEl.pause();
+          state.previewingBgmId = null;
+        } else {
+          audioEl.src = track.audio_url;
+          audioEl.volume = Math.min(1, state.bgmVolume);
+          audioEl.loop = true;
+          audioEl.play().catch(() => {});
+          state.previewingBgmId = id;
+        }
+        renderMusicList();
+      });
+    });
+
+    list.querySelectorAll(".music-use-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedBgmId = btn.dataset.id;
+        const track = state.musicTracks.find((t) => t.id === btn.dataset.id);
+        setFeedback(`已套用背景音樂：「${track ? track.name : btn.dataset.id}」`);
+        renderMusicList();
+        renderTimeline();
+      });
+    });
+  }
+
+  // --- Media Bin ---
+  async function loadMedia(autoAppendNew = true) {
+    const prevIds = new Set(state.media.map((m) => m.id));
+    const data = await api("/api/media");
+    state.media = data.items || [];
+    const currentIds = new Set(state.media.map((m) => m.id));
+
+    // Remove timeline clips whose underlying media was deleted
+    state.timeline = state.timeline.filter((c) => currentIds.has(c.media_id));
+
+    if (autoAppendNew) {
+      state.media.forEach((item) => {
+        if (!prevIds.has(item.id)) {
+          state.timeline.push(makeClipFromMedia(item));
+        }
+      });
+    } else if (!state.timeline.length && state.media.length) {
+      state.media.forEach((item) => state.timeline.push(makeClipFromMedia(item)));
+    }
+
+    if (state.selectedType === "clip" && state.selectedIndex >= state.timeline.length) {
+      state.selectedIndex = state.timeline.length - 1;
+      if (state.selectedIndex < 0) state.selectedType = null;
+    }
+    if (state.selectedType === "trans" && state.selectedIndex >= state.timeline.length - 1) {
+      state.selectedType = null;
+      state.selectedIndex = -1;
+    }
+
+    renderAll();
+  }
+
+  function renderMediaBin() {
+    const bin = $("#media-bin");
+    $("#media-count").textContent = state.media.length;
+    if (!state.media.length) {
+      bin.innerHTML = `<p class="empty-hint">尚未匯入素材，請從上方匯入 Google 相簿、雲端硬碟或上傳檔案。</p>`;
+      return;
+    }
+    bin.innerHTML = state.media
+      .map((item) => {
+        const label = item.kind === "video" ? `${item.duration}s` : "照片";
+        return `
+          <div class="bin-card" data-id="${item.id}">
+            <div class="bin-thumb-wrap">
+              <img src="${item.thumbnail_url}" alt="${escapeHtml(item.name)}" loading="lazy" />
+              <span class="bin-kind-badge">${label}</span>
+              <button type="button" class="bin-add-btn" data-id="${item.id}" title="加入時間軸">＋</button>
+            </div>
+            <div class="bin-meta">
+              <p class="bin-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</p>
+              <button type="button" class="btn-link-muted bin-del-btn" data-id="${item.id}" title="刪除素材">×</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    bin.querySelectorAll(".bin-add-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = getMediaById(btn.dataset.id);
+        if (!item) return;
+        state.timeline.push(makeClipFromMedia(item));
+        state.selectedType = "clip";
+        state.selectedIndex = state.timeline.length - 1;
+        setFeedback(`已將「${item.name}」加入時間軸`);
+        renderAll();
+      });
+    });
+
+    bin.querySelectorAll(".bin-del-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await api(`/api/media/${btn.dataset.id}`, { method: "DELETE" });
-        await loadMedia();
-      })
-    );
+        await loadMedia(false);
+      });
+    });
   }
 
-  async function moveItem(idx, delta) {
+  // --- Timeline Rendering ---
+  function renderTimeline() {
+    const px = state.pxPerSec;
+    const total = getTotalDuration();
+    const minWidth = Math.max(820, Math.ceil((total + 3) * px));
+    const canvas = $("#tl-canvas");
+    canvas.style.width = `${minWidth}px`;
+    $("#tl-total-label").textContent = `${total.toFixed(1)}s`;
+    $("#tc-total").textContent = fmtTime(total);
+
+    // Ruler ticks
+    const ruler = $("#tl-ruler");
+    const step = px >= 40 ? 1 : 2;
+    let ticksHtml = "";
+    const maxSec = Math.ceil(minWidth / px);
+    for (let s = 0; s <= maxSec; s += step) {
+      ticksHtml += `<div class="ruler-tick" style="left:${s * px}px">${fmtTime(s).slice(0, 5)}</div>`;
+    }
+    ruler.innerHTML = ticksHtml;
+
+    // V1 Video Track
+    const v1 = $("#track-v1");
+    if (!state.timeline.length) {
+      v1.innerHTML = `<div class="lane-empty">將媒體箱中的照片或影片加入時間軸</div>`;
+    } else {
+      let html = "";
+      state.timeline.forEach((clip, idx) => {
+        const media = getMediaById(clip.media_id);
+        if (!media) return;
+        const w = Math.max(46, Math.round(clip.duration_sec * px));
+        const isSel = state.selectedType === "clip" && state.selectedIndex === idx;
+        const trimTag = media.kind === "video" && clip.trim_start > 0 ? ` · 起${clip.trim_start}s` : "";
+        html += `
+          <div class="tl-clip ${isSel ? "selected" : ""}" data-idx="${idx}" style="width:${w}px">
+            <div class="tl-clip-bg" style="background-image:url('${media.thumbnail_url}')"></div>
+            <div class="tl-clip-content">
+              <span class="tl-clip-name">${escapeHtml(media.name)}</span>
+              <span class="tl-clip-meta">${clip.duration_sec.toFixed(1)}s${trimTag}</span>
+            </div>
+          </div>`;
+
+        if (idx < state.timeline.length - 1) {
+          const ti = getTransInfo(clip.transition_after);
+          const isTransSel = state.selectedType === "trans" && state.selectedIndex === idx;
+          html += `
+            <button type="button" class="tl-trans-btn ${ti.id === "cut" ? "cut" : ""} ${isTransSel ? "selected" : ""}" data-trans-idx="${idx}" title="轉場：${escapeHtml(ti.name)} (${clip.transition_duration.toFixed(2)}s)">
+              ${ti.icon}
+            </button>`;
+        }
+      });
+      v1.innerHTML = html;
+
+      v1.querySelectorAll(".tl-clip").forEach((el) => {
+        el.addEventListener("click", () => {
+          const idx = Number(el.dataset.idx);
+          state.selectedType = "clip";
+          state.selectedIndex = idx;
+          // Jump playhead to start of clip
+          let cursor = 0;
+          for (let i = 0; i < idx; i++) cursor += state.timeline[i].duration_sec;
+          state.playheadSec = cursor;
+          switchInspectorTab("selection");
+          renderAll();
+        });
+      });
+
+      v1.querySelectorAll(".tl-trans-btn").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.selectedType = "trans";
+          state.selectedIndex = Number(btn.dataset.transIdx);
+          switchInspectorTab("selection");
+          renderAll();
+        });
+      });
+    }
+
+    // T1 Title & Caption Track
+    const t1 = $("#track-t1");
+    let tHtml = "";
+    const openTitle = ($("#title-input").value || "").trim();
+    if (openTitle && total > 0) {
+      const tw = Math.min(total, 2.6) * px;
+      tHtml += `<div class="tl-title-block" style="left:0px;width:${Math.max(50, tw)}px">開場：${escapeHtml(openTitle)}</div>`;
+    }
+    let cursor = 0;
+    state.timeline.forEach((clip) => {
+      if (clip.caption && clip.caption.trim()) {
+        const w = Math.max(40, clip.duration_sec * px);
+        tHtml += `<div class="tl-title-block" style="left:${cursor * px}px;width:${w}px;background:rgba(0,210,195,0.22);border-color:var(--teal);">${escapeHtml(clip.caption)}</div>`;
+      }
+      cursor += clip.duration_sec;
+    });
+    t1.innerHTML = tHtml || `<div class="lane-empty">可在右側輸入開場標題或單段字幕</div>`;
+
+    // A1 Audio Track
+    const a1 = $("#track-a1");
+    const bgm = state.musicTracks.find((t) => t.id === state.selectedBgmId);
+    if (!bgm) {
+      a1.innerHTML = `<div class="lane-empty">尚未選擇背景音樂（可從左側「音樂」頁籤套用）</div>`;
+    } else {
+      const aw = Math.max(120, total * px);
+      a1.innerHTML = `
+        <div class="tl-audio-block" style="width:${aw}px">
+          <span>♫ ${escapeHtml(bgm.name)}</span>
+          <span>音量 ${Math.round(state.bgmVolume * 100)}%</span>
+        </div>`;
+    }
+
+    updatePlayheadUI();
+  }
+
+  function updatePlayheadUI() {
+    const total = getTotalDuration();
+    state.playheadSec = Math.max(0, Math.min(total, state.playheadSec));
+    $("#tl-playhead").style.left = `${state.playheadSec * state.pxPerSec}px`;
+    $("#tc-current").textContent = fmtTime(state.playheadSec);
+    updatePreviewMonitor();
+  }
+
+  // --- Preview Monitor ---
+  function getClipAtTime(sec) {
+    let cursor = 0;
+    for (let i = 0; i < state.timeline.length; i++) {
+      const clip = state.timeline[i];
+      if (sec < cursor + clip.duration_sec || i === state.timeline.length - 1) {
+        return { clip, index: i, localSec: Math.max(0, sec - cursor) };
+      }
+      cursor += clip.duration_sec;
+    }
+    return null;
+  }
+
+  function updatePreviewMonitor() {
+    const frame = $("#preview-frame");
+    frame.className = `preview-frame ar-${state.aspect_ratio.replace(":", "-")}`;
+    const arLabels = { "9:16": "9:16 直式", "16:9": "16:9 橫式", "1:1": "1:1 方形", auto: "自動比例" };
+    $("#monitor-ar-label").textContent = arLabels[state.aspect_ratio] || "自動";
+
+    const imgEl = $("#preview-img");
+    const vidEl = $("#preview-video");
+    const emptyEl = $("#preview-empty");
+    const capEl = $("#preview-caption");
+    const badgeEl = $("#preview-trans-badge");
+
+    const hit = getClipAtTime(state.playheadSec);
+    if (!hit) {
+      imgEl.classList.add("hidden");
+      vidEl.classList.add("hidden");
+      capEl.classList.add("hidden");
+      badgeEl.classList.add("hidden");
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    const media = getMediaById(hit.clip.media_id);
+    if (!media) return;
+
+    if (media.kind === "image") {
+      vidEl.pause();
+      vidEl.classList.add("hidden");
+      imgEl.classList.remove("hidden");
+      if (imgEl.dataset.src !== media.file_url) {
+        imgEl.src = media.file_url || media.thumbnail_url;
+        imgEl.dataset.src = media.file_url;
+      }
+    } else {
+      imgEl.classList.add("hidden");
+      vidEl.classList.remove("hidden");
+      if (vidEl.dataset.src !== media.file_url) {
+        vidEl.src = media.file_url;
+        vidEl.dataset.src = media.file_url;
+      }
+      const targetT = Math.min(Math.max(0, (hit.clip.trim_start || 0) + hit.localSec), Math.max(0, media.duration - 0.1));
+      if (!state.isPlaying && Math.abs(vidEl.currentTime - targetT) > 0.25) {
+        try { vidEl.currentTime = targetT; } catch {}
+      }
+      if (state.isPlaying && vidEl.paused) {
+        vidEl.play().catch(() => {});
+      } else if (!state.isPlaying && !vidEl.paused) {
+        vidEl.pause();
+      }
+    }
+
+    const openTitle = ($("#title-input").value || "").trim();
+    if (openTitle && state.playheadSec <= 2.6) {
+      capEl.textContent = openTitle;
+      capEl.classList.remove("hidden");
+    } else if (hit.clip.caption && hit.clip.caption.trim()) {
+      capEl.textContent = hit.clip.caption.trim();
+      capEl.classList.remove("hidden");
+    } else {
+      capEl.classList.add("hidden");
+    }
+
+    // Show subtle badge when near a transition junction
+    const distToEnd = hit.clip.duration_sec - hit.localSec;
+    if (hit.index < state.timeline.length - 1 && distToEnd <= 0.45) {
+      const ti = getTransInfo(hit.clip.transition_after);
+      badgeEl.textContent = `轉場：${ti.name}`;
+      badgeEl.classList.remove("hidden");
+    } else {
+      badgeEl.classList.add("hidden");
+    }
+  }
+
+  function togglePlay() {
+    if (!state.timeline.length) return;
+    if (state.isPlaying) {
+      stopPlayback();
+      return;
+    }
+    const total = getTotalDuration();
+    if (state.playheadSec >= total - 0.05) state.playheadSec = 0;
+    state.isPlaying = true;
+    state.lastTickMs = performance.now();
+    $("#btn-play").textContent = "⏸";
+
+    // Sync BGM preview
+    const bgmAudio = $("#bgm-preview-audio");
+    const bgm = state.musicTracks.find((t) => t.id === state.selectedBgmId);
+    if (bgm) {
+      if (bgmAudio.dataset.bgmId !== bgm.id) {
+        bgmAudio.src = bgm.audio_url;
+        bgmAudio.dataset.bgmId = bgm.id;
+      }
+      bgmAudio.loop = true;
+      bgmAudio.volume = Math.min(1, state.bgmVolume);
+      try { bgmAudio.currentTime = state.playheadSec % (bgm.duration_sec || 16); } catch {}
+      bgmAudio.play().catch(() => {});
+    }
+
+    state.playTimer = requestAnimationFrame(tickPlay);
+  }
+
+  function tickPlay(now) {
+    if (!state.isPlaying) return;
+    const dt = (now - state.lastTickMs) / 1000;
+    state.lastTickMs = now;
+    const total = getTotalDuration();
+    state.playheadSec += dt;
+    if (state.playheadSec >= total) {
+      state.playheadSec = total;
+      updatePlayheadUI();
+      stopPlayback();
+      return;
+    }
+    updatePlayheadUI();
+    state.playTimer = requestAnimationFrame(tickPlay);
+  }
+
+  function stopPlayback() {
+    state.isPlaying = false;
+    if (state.playTimer) cancelAnimationFrame(state.playTimer);
+    $("#btn-play").textContent = "▶";
+    $("#preview-video").pause();
+    if (!state.previewingBgmId) $("#bgm-preview-audio").pause();
+  }
+
+  // --- Inspector ---
+  function switchInspectorTab(tabName) {
+    $$(".insp-tab").forEach((b) => b.classList.toggle("active", b.dataset.insp === tabName));
+    $$(".insp-panel").forEach((p) => p.classList.toggle("active", p.id === `insp-${tabName}`));
+  }
+
+  function switchLibraryTab(libName) {
+    $$(".lib-tab").forEach((b) => b.classList.toggle("active", b.dataset.lib === libName));
+    $$(".lib-panel").forEach((p) => p.classList.toggle("active", p.id === `lib-${libName}`));
+  }
+
+  function renderInspector() {
+    const emptyEl = $("#insp-empty");
+    const clipEl = $("#insp-clip");
+    const transEl = $("#insp-trans");
+
+    emptyEl.classList.add("hidden");
+    clipEl.classList.add("hidden");
+    transEl.classList.add("hidden");
+
+    if (state.selectedType === "clip" && state.timeline[state.selectedIndex]) {
+      const clip = state.timeline[state.selectedIndex];
+      const media = getMediaById(clip.media_id);
+      if (!media) { emptyEl.classList.remove("hidden"); return; }
+
+      clipEl.classList.remove("hidden");
+      $("#insp-clip-name").textContent = media.name;
+      $("#insp-clip-kind").textContent = media.kind === "video" ? "影片" : "照片";
+
+      const durSlider = $("#clip-dur-slider");
+      const maxDur = media.kind === "video" ? Math.max(1, Math.min(30, media.duration - (clip.trim_start || 0))) : 15;
+      durSlider.max = String(Math.max(1, maxDur));
+      durSlider.value = String(Math.min(clip.duration_sec, maxDur));
+      $("#clip-dur-val").textContent = `${Number(durSlider.value).toFixed(1)}s`;
+
+      const trimGroup = $("#clip-trim-group");
+      const volGroup = $("#clip-vol-group");
+      if (media.kind === "video") {
+        trimGroup.classList.remove("hidden");
+        const trimSlider = $("#clip-trim-slider");
+        trimSlider.max = String(Math.max(0, media.duration - 0.8));
+        trimSlider.value = String(clip.trim_start || 0);
+        $("#clip-trim-val").textContent = `${Number(clip.trim_start || 0).toFixed(1)}s`;
+        volGroup.classList.toggle("hidden", !media.has_audio);
+        $("#clip-vol-slider").value = String(Math.round((clip.original_volume ?? 1) * 100));
+        $("#clip-vol-val").textContent = `${Math.round((clip.original_volume ?? 1) * 100)}%`;
+      } else {
+        trimGroup.classList.add("hidden");
+        volGroup.classList.add("hidden");
+      }
+
+      $("#clip-caption-input").value = clip.caption || "";
+      $("#clip-move-left").disabled = state.selectedIndex === 0;
+      $("#clip-move-right").disabled = state.selectedIndex === state.timeline.length - 1;
+    } else if (state.selectedType === "trans" && state.timeline[state.selectedIndex]) {
+      const clip = state.timeline[state.selectedIndex];
+      transEl.classList.remove("hidden");
+      $("#insp-trans-title").textContent = `轉場：第 ${state.selectedIndex + 1} → ${state.selectedIndex + 2} 段`;
+      $("#trans-dur-slider").value = String(clip.transition_duration || 0.35);
+      $("#trans-dur-val").textContent = `${Number(clip.transition_duration || 0.35).toFixed(2)}s`;
+      renderInspectorTransOptions();
+    } else {
+      emptyEl.classList.remove("hidden");
+    }
+  }
+
+  function renderAll() {
+    renderMediaBin();
+    renderTransitionLibrary();
+    renderInspector();
+    renderTimeline();
+  }
+
+  // --- Clip Actions (Split / Duplicate / Move / Delete) ---
+  function splitSelectedClip() {
+    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) {
+      setFeedback("請先在時間軸點選要分割的片段。", true);
+      return;
+    }
+    const idx = state.selectedIndex;
+    const clip = state.timeline[idx];
+    if (clip.duration_sec < 1.6) {
+      setFeedback("片段太短（小於 1.6s），無法再分割。", true);
+      return;
+    }
+    const half = Math.round((clip.duration_sec / 2) * 2) / 2;
+    const second = {
+      ...clip,
+      uid: uid(),
+      trim_start: (clip.trim_start || 0) + half,
+      duration_sec: Math.max(0.8, clip.duration_sec - half),
+      caption: "",
+    };
+    clip.duration_sec = half;
+    state.timeline.splice(idx + 1, 0, second);
+    state.selectedIndex = idx + 1;
+    setFeedback("已分割成兩段！你可以調整轉場或個別刪減。");
+    renderAll();
+  }
+
+  function duplicateSelectedClip() {
+    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) return;
+    const idx = state.selectedIndex;
+    const copy = { ...state.timeline[idx], uid: uid() };
+    state.timeline.splice(idx + 1, 0, copy);
+    state.selectedIndex = idx + 1;
+    setFeedback("已複製片段。");
+    renderAll();
+  }
+
+  function moveSelectedClip(delta) {
+    if (state.selectedType !== "clip") return;
+    const idx = state.selectedIndex;
     const target = idx + delta;
-    if (target < 0 || target >= state.media.length) return;
-    const order = state.media.map((m) => m.id);
-    const [moved] = order.splice(idx, 1);
-    order.splice(target, 0, moved);
-    await api("/api/media/reorder", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ order }),
-    });
-    await loadMedia();
+    if (target < 0 || target >= state.timeline.length) return;
+    const [item] = state.timeline.splice(idx, 1);
+    state.timeline.splice(target, 0, item);
+    state.selectedIndex = target;
+    renderAll();
   }
 
-  // --- Tabs & Controls ---
-  $$(".tab").forEach((btn) => {
+  function deleteSelectedClip() {
+    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) return;
+    state.timeline.splice(state.selectedIndex, 1);
+    state.selectedType = state.timeline.length ? "clip" : null;
+    state.selectedIndex = Math.min(state.selectedIndex, state.timeline.length - 1);
+    renderAll();
+  }
+
+  function applyTransitionToAll() {
+    if (state.timeline.length < 2) {
+      setFeedback("至少需要 2 段素材才能套用轉場。", true);
+      return;
+    }
+    const tid =
+      state.selectedType === "trans" && state.timeline[state.selectedIndex]
+        ? state.timeline[state.selectedIndex].transition_after
+        : "crossfade";
+    state.timeline.forEach((c, i) => {
+      if (i < state.timeline.length - 1) c.transition_after = tid;
+    });
+    setFeedback(`已將「${getTransInfo(tid).name}」套用到全部轉場！`);
+    renderAll();
+  }
+
+  // --- Wire Events ---
+  $$(".lib-tab").forEach((b) => b.addEventListener("click", () => switchLibraryTab(b.dataset.lib)));
+  $$(".insp-tab").forEach((b) => b.addEventListener("click", () => switchInspectorTab(b.dataset.insp)));
+  $$(".src-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      $$(".tab").forEach((b) => {
-        b.classList.toggle("active", b === btn);
-        b.setAttribute("aria-selected", String(b === btn));
-      });
-      const target = btn.dataset.tab;
-      $$(".tab-panel").forEach((p) => {
-        p.classList.toggle("active", p.id === `tab-${target}`);
-      });
+      $$(".src-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      $$(".src-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${btn.dataset.tab}`));
     });
   });
 
-  $$(".seg-group").forEach((group) => {
-    const key = group.dataset.group;
-    group.querySelectorAll(".seg-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        group.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-        state[key] = btn.dataset.value;
-      });
+  $$(".ar-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".ar-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      state.aspect_ratio = btn.dataset.value;
+      updatePreviewMonitor();
     });
   });
 
-  const slider = $("#duration-slider");
-  slider.addEventListener("input", () => {
-    $("#duration-value").textContent = `${Number(slider.value).toFixed(1)} 秒`;
+  $$(".seg-group[data-group='style'] .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".seg-group[data-group='style'] .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      state.style = btn.dataset.value;
+    });
+  });
+
+  // Inspector controls
+  $("#clip-dur-slider").addEventListener("input", (e) => {
+    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) return;
+    const val = Number(e.target.value);
+    state.timeline[state.selectedIndex].duration_sec = val;
+    $("#clip-dur-val").textContent = `${val.toFixed(1)}s`;
+    renderTimeline();
+  });
+
+  $("#clip-trim-slider").addEventListener("input", (e) => {
+    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) return;
+    const val = Number(e.target.value);
+    const clip = state.timeline[state.selectedIndex];
+    const media = getMediaById(clip.media_id);
+    clip.trim_start = val;
+    if (media && val + clip.duration_sec > media.duration) {
+      clip.duration_sec = Math.max(0.8, Math.round((media.duration - val) * 2) / 2);
+    }
+    $("#clip-trim-val").textContent = `${val.toFixed(1)}s`;
+    renderInspector();
+    renderTimeline();
+  });
+
+  $("#clip-vol-slider").addEventListener("input", (e) => {
+    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) return;
+    const pct = Number(e.target.value);
+    state.timeline[state.selectedIndex].original_volume = pct / 100;
+    $("#clip-vol-val").textContent = `${pct}%`;
+  });
+
+  $("#clip-caption-input").addEventListener("input", (e) => {
+    if (state.selectedType !== "clip" || !state.timeline[state.selectedIndex]) return;
+    state.timeline[state.selectedIndex].caption = e.target.value;
+    renderTimeline();
+    updatePreviewMonitor();
+  });
+
+  $("#trans-dur-slider").addEventListener("input", (e) => {
+    if (state.selectedType !== "trans" || !state.timeline[state.selectedIndex]) return;
+    const val = Number(e.target.value);
+    state.timeline[state.selectedIndex].transition_duration = val;
+    $("#trans-dur-val").textContent = `${val.toFixed(2)}s`;
+  });
+
+  $("#bgm-vol-slider").addEventListener("input", (e) => {
+    const pct = Number(e.target.value);
+    state.bgmVolume = pct / 100;
+    $("#bgm-vol-val").textContent = `${pct}%`;
+    $("#bgm-preview-audio").volume = Math.min(1, state.bgmVolume);
+    renderTimeline();
+  });
+
+  $("#orig-vol-slider").addEventListener("input", (e) => {
+    const pct = Number(e.target.value);
+    state.originalVolume = pct / 100;
+    $("#orig-vol-val").textContent = `${pct}%`;
+  });
+
+  $("#title-input").addEventListener("input", () => {
+    renderTimeline();
+    updatePreviewMonitor();
+  });
+
+  $("#clip-move-left").addEventListener("click", () => moveSelectedClip(-1));
+  $("#clip-move-right").addEventListener("click", () => moveSelectedClip(1));
+  $("#clip-split-btn").addEventListener("click", splitSelectedClip);
+  $("#clip-dup-btn").addEventListener("click", duplicateSelectedClip);
+  $("#clip-del-btn").addEventListener("click", deleteSelectedClip);
+  $("#tl-split-btn").addEventListener("click", splitSelectedClip);
+  $("#tl-dup-btn").addEventListener("click", duplicateSelectedClip);
+  $("#tl-del-btn").addEventListener("click", deleteSelectedClip);
+  $("#tl-open-trans-btn").addEventListener("click", () => switchLibraryTab("transitions"));
+  $("#tl-open-music-btn").addEventListener("click", () => switchLibraryTab("music"));
+  $("#apply-trans-all-btn").addEventListener("click", applyTransitionToAll);
+  $("#insp-trans-all-btn").addEventListener("click", applyTransitionToAll);
+
+  $("#bgm-clear-btn").addEventListener("click", () => {
+    state.selectedBgmId = null;
+    state.previewingBgmId = null;
+    $("#bgm-preview-audio").pause();
+    renderMusicList();
+    renderTimeline();
+    setFeedback("已移除背景音樂。");
+  });
+
+  $("#tl-zoom-slider").addEventListener("input", (e) => {
+    state.pxPerSec = Number(e.target.value);
+    renderTimeline();
+  });
+
+  $("#tl-ruler").addEventListener("click", (e) => {
+    const rect = $("#tl-ruler").getBoundingClientRect();
+    const x = Math.max(0, e.clientX - rect.left);
+    state.playheadSec = x / state.pxPerSec;
+    updatePlayheadUI();
+  });
+
+  // Transport controls
+  $("#btn-play").addEventListener("click", togglePlay);
+  $("#btn-to-start").addEventListener("click", () => {
+    stopPlayback();
+    state.playheadSec = 0;
+    updatePlayheadUI();
+  });
+  $("#btn-step-next").addEventListener("click", () => {
+    stopPlayback();
+    const hit = getClipAtTime(state.playheadSec);
+    if (!hit || hit.index >= state.timeline.length - 1) return;
+    let cursor = 0;
+    for (let i = 0; i <= hit.index; i++) cursor += state.timeline[i].duration_sec;
+    state.playheadSec = cursor;
+    updatePlayheadUI();
   });
 
   // Setup drawer
   $("#toggle-setup-btn").addEventListener("click", () => {
-    const drawer = $("#setup-drawer");
-    const open = drawer.classList.toggle("hidden");
+    const open = $("#setup-drawer").classList.toggle("hidden");
     $("#toggle-setup-btn").setAttribute("aria-expanded", String(!open));
   });
   $("#close-setup-btn").addEventListener("click", () => {
@@ -207,7 +930,7 @@
     $("#toggle-setup-btn").setAttribute("aria-expanded", "false");
   });
 
-  // --- Google Photos Actions ---
+  // Google Photos & Drive & Upload
   $("#gphotos-auth-btn").addEventListener("click", async () => {
     try {
       const data = await api("/api/auth/google/start");
@@ -224,7 +947,7 @@
       state.pickerSessionId = data.session_id;
       $("#picker-open-link").href = data.picker_uri;
       $("#picker-box").classList.remove("hidden");
-      setFeedback("請點擊「開啟 Google 相簿選取頁」勾選素材，完成後再回來匯入。");
+      setFeedback("請開啟 Google 相簿選取頁勾選素材，再點「匯入已選」。");
     } catch (err) {
       setFeedback(err.message, true);
     }
@@ -234,35 +957,29 @@
     if (!state.pickerSessionId) return;
     try {
       setFeedback("正在下載已選取的 Google 相簿素材…");
-      const data = await api(`/api/gphotos/picker/${state.pickerSessionId}/import`, {
-        method: "POST",
-      });
-      await loadMedia();
-      setFeedback(`已匯入 ${data.count} 個 Google 相簿素材。`);
+      const data = await api(`/api/gphotos/picker/${state.pickerSessionId}/import`, { method: "POST" });
+      await loadMedia(true);
+      setFeedback(`已匯入 ${data.count} 個 Google 相簿素材並加入時間軸！`);
     } catch (err) {
       setFeedback(err.message, true);
     }
   });
 
-  // --- Google Drive Actions ---
   $("#gdrive-refresh-btn").addEventListener("click", loadDriveFolders);
   $("#gdrive-import-btn").addEventListener("click", async () => {
     const folderId = $("#gdrive-folder-select").value;
-    if (!folderId) {
-      setFeedback("請先選擇一個 Google 雲端硬碟資料夾。", true);
-      return;
-    }
+    if (!folderId) { setFeedback("請先選擇一個資料夾。", true); return; }
     const btn = $("#gdrive-import-btn");
     btn.disabled = true;
     try {
-      setFeedback("正在從 Google 雲端硬碟下載照片與影片…");
+      setFeedback("正在從 Google 雲端硬碟下載…");
       const data = await api("/api/gdrive/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ folder_id: folderId }),
       });
-      await loadMedia();
-      setFeedback(`已從雲端硬碟匯入 ${data.count} 個素材。`);
+      await loadMedia(true);
+      setFeedback(`已匯入 ${data.count} 個雲端硬碟素材！`);
     } catch (err) {
       setFeedback(err.message, true);
     } finally {
@@ -270,7 +987,6 @@
     }
   });
 
-  // --- Local Upload ---
   $("#file-input").addEventListener("change", async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
@@ -279,8 +995,30 @@
     try {
       setFeedback(`正在上傳 ${files.length} 個檔案…`);
       const data = await api("/api/upload", { method: "POST", body: form });
-      await loadMedia();
-      setFeedback(`已上傳並加入 ${data.count} 個素材。`);
+      await loadMedia(true);
+      setFeedback(`已上傳並加入 ${data.count} 個素材！`);
+    } catch (err) {
+      setFeedback(err.message, true);
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  $("#music-file-input").addEventListener("change", async (e) => {
+    const file = (e.target.files || [])[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      setFeedback(`正在上傳音樂「${file.name}」…`);
+      const data = await api("/api/music/upload", { method: "POST", body: form });
+      await loadMusic();
+      if (data.track && data.track.id) {
+        state.selectedBgmId = data.track.id;
+        renderMusicList();
+        renderTimeline();
+      }
+      setFeedback(`已上傳並套用背景音樂「${file.name}」！`);
     } catch (err) {
       setFeedback(err.message, true);
     } finally {
@@ -289,37 +1027,60 @@
   });
 
   $("#clear-media-btn").addEventListener("click", async () => {
+    stopPlayback();
     await api("/api/media/clear", { method: "POST" });
-    await loadMedia();
-    setFeedback("已清空素材時間軸。");
+    state.timeline = [];
+    state.selectedType = null;
+    state.selectedIndex = -1;
+    state.playheadSec = 0;
+    await loadMedia(false);
+    setFeedback("已清空素材與時間軸。");
   });
 
-  // --- Render Job ---
+  // --- Export / Render Modal ---
+  $("#close-modal-btn").addEventListener("click", () => {
+    $("#export-modal").classList.add("hidden");
+  });
+
   $("#render-btn").addEventListener("click", async () => {
-    if (!state.media.length) {
-      setFeedback("請先匯入至少 1 個照片或影片素材。", true);
+    stopPlayback();
+    if (!state.timeline.length) {
+      setFeedback("請先將至少 1 個照片或影片加入時間軸。", true);
       return;
     }
     const btn = $("#render-btn");
     btn.disabled = true;
+    $("#export-modal").classList.remove("hidden");
     $("#progress-box").classList.remove("hidden");
+    $("#result-panel").classList.add("hidden");
     $("#progress-bar").style.width = "4%";
     $("#progress-text").textContent = "正在啟動剪輯任務…";
-    $("#result-panel").classList.add("hidden");
 
     try {
       const start = await api("/api/render", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          media_ids: state.media.map((m) => m.id),
-          output_filename: $("#filename-input").value.trim() || "相簿精選_5秒短片.mp4",
-          duration: Number(slider.value),
+          timeline_clips: state.timeline.map((c) => ({
+            media_id: c.media_id,
+            duration_sec: c.duration_sec,
+            trim_start: c.trim_start || 0,
+            speed: 1.0,
+            original_volume: c.original_volume ?? 1.0,
+            caption: c.caption || "",
+            transition_after: c.transition_after || "crossfade",
+            transition_duration: c.transition_duration || 0.35,
+          })),
+          output_filename: $("#filename-input").value.trim() || "相簿精選_剪輯.mp4",
+          duration: Math.max(2, getTotalDuration()),
           aspect_ratio: state.aspect_ratio,
           style: state.style,
-          transition: state.transition,
+          transition: "crossfade",
           title_text: $("#title-input").value.trim(),
-          audio_mode: state.audio_mode,
+          audio_mode: state.originalVolume <= 0.01 ? "mute" : "keep_fade",
+          bgm_id: state.selectedBgmId,
+          bgm_volume: state.bgmVolume,
+          original_volume: state.originalVolume,
           upload_to_gdrive: $("#upload-drive-toggle").checked,
         }),
       });
@@ -347,9 +1108,7 @@
           setFeedback("短片剪輯完成！");
           break;
         }
-        if (job.status === "error") {
-          throw new Error(job.error || job.message || "剪輯失敗");
-        }
+        if (job.status === "error") throw new Error(job.error || job.message || "剪輯失敗");
       }
     } catch (err) {
       $("#progress-text").textContent = `錯誤：${err.message}`;
@@ -361,11 +1120,11 @@
 
   // Boot
   const params = new URLSearchParams(window.location.search);
-  if (params.get("auth") === "ok") {
-    setFeedback("Google 相簿與雲端硬碟授權完成！");
-  } else if (params.get("auth") === "error") {
-    setFeedback(`Google 授權失敗：${params.get("msg") || "未知錯誤"}`, true);
-  }
+  if (params.get("auth") === "ok") setFeedback("Google 相簿與雲端硬碟授權完成！");
+  else if (params.get("auth") === "error") setFeedback(`Google 授權失敗：${params.get("msg") || "未知錯誤"}`, true);
+
   loadStatus();
-  loadMedia();
+  loadTransitions();
+  loadMusic();
+  loadMedia(false);
 })();

@@ -3,213 +3,406 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>相簿短片剪輯室 — Google 相簿 × MCP × 雲端硬碟</title>
-  <meta name="description" content="從 Google 相簿 Picker、Google 雲端硬碟或手機相簿匯入素材，自動剪輯 H.264/AAC 短片並回存 Google 雲端硬碟「google 相簿影片生成器」資料夾。" />
+  <title>相簿短片剪輯室 Pro — Filmora 風格線上剪輯器</title>
+  <meta name="description" content="Filmora 風格雲端短片剪輯室：整合 Google 相簿 Picker、背景音樂庫、多軌時間軸裁切、逐段轉場插入與 Google 雲端硬碟自動歸檔。" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <div>
-          <h1>相簿短片剪輯室</h1>
-          <p class="brand-sub">Google 相簿 Picker / MCP × 自動剪輯 × 雲端硬碟</p>
-        </div>
+  <!-- Top Studio Header -->
+  <header class="nle-header">
+    <div class="header-left">
+      <div class="brand-logo" aria-hidden="true"></div>
+      <div class="brand-text">
+        <h1>相簿短片剪輯室 <span class="pro-badge">PRO</span></h1>
       </div>
-      <div class="status-group">
-        <span id="status-gphotos" class="status-chip">相簿檢查中</span>
-        <span id="status-gdrive" class="status-chip">硬碟檢查中</span>
-        <button id="toggle-setup-btn" type="button" class="btn-ghost" aria-expanded="false">串接設定</button>
+      <div class="header-divider"></div>
+      <div class="aspect-quick" data-group="aspect_ratio" title="畫面比例">
+        <button type="button" class="ar-btn active" data-value="9:16">9:16</button>
+        <button type="button" class="ar-btn" data-value="16:9">16:9</button>
+        <button type="button" class="ar-btn" data-value="1:1">1:1</button>
+        <button type="button" class="ar-btn" data-value="auto">自動</button>
       </div>
+    </div>
+
+    <div class="header-right">
+      <span id="status-gphotos" class="status-chip">相簿檢查中</span>
+      <span id="status-gdrive" class="status-chip">硬碟檢查中</span>
+      <button id="toggle-setup-btn" type="button" class="btn-ghost btn-sm" aria-expanded="false">串接設定</button>
+      <button id="render-btn" type="button" class="btn-export">
+        <span>匯出 MP4</span>
+      </button>
     </div>
   </header>
 
-  <main class="container">
-    <section id="setup-drawer" class="drawer hidden" aria-label="部署與串接設定">
-      <div class="drawer-head">
-        <h2>雲端部署與 Google 相簿 / MCP 串接資訊</h2>
-        <button id="close-setup-btn" type="button" class="btn-ghost">關閉</button>
+  <!-- Setup Drawer (collapsible) -->
+  <section id="setup-drawer" class="drawer hidden" aria-label="部署與串接設定">
+    <div class="drawer-head">
+      <h2>雲端部署與 Google 相簿 / MCP 串接資訊</h2>
+      <button id="close-setup-btn" type="button" class="btn-ghost btn-sm">關閉</button>
+    </div>
+    <div class="drawer-grid">
+      <div class="info-block">
+        <h3>Google Photos Picker API</h3>
+        <p id="setup-gphotos-note">載入中…</p>
+        <p class="mono-line">Redirect URI：<code id="setup-redirect">-</code></p>
       </div>
-      <div class="drawer-grid">
-        <div class="info-block">
-          <h3>Google Photos Picker API</h3>
-          <p id="setup-gphotos-note">載入中…</p>
-          <p class="mono-line">Redirect URI：<code id="setup-redirect">-</code></p>
-        </div>
-        <div class="info-block">
-          <h3>Google 雲端硬碟輸出資料夾</h3>
-          <p>成品自動存至 <strong id="setup-folder-name">google 相簿影片生成器</strong></p>
-          <a id="setup-folder-link" class="inline-link" href="#" target="_blank" rel="noopener">開啟雲端硬碟資料夾 ↗</a>
-        </div>
-        <div class="info-block">
-          <h3>內建 MCP 端點</h3>
-          <p>支援手機或遠端 AI 助理以 Streamable HTTP 串接：</p>
-          <p class="mono-line"><code id="setup-mcp-url">POST /mcp</code></p>
-          <p id="setup-ext-mcp" class="muted-small">外部 MCP 橋接：未設定</p>
-        </div>
+      <div class="info-block">
+        <h3>Google 雲端硬碟輸出資料夾</h3>
+        <p>成品自動存至 <strong id="setup-folder-name">google 相簿影片生成器</strong></p>
+        <a id="setup-folder-link" class="inline-link" href="#" target="_blank" rel="noopener">開啟雲端硬碟資料夾 ↗</a>
       </div>
-    </section>
+      <div class="info-block">
+        <h3>內建 MCP 端點</h3>
+        <p>支援手機或遠端 AI 助理以 Streamable HTTP 串接：</p>
+        <p class="mono-line"><code id="setup-mcp-url">POST /mcp</code></p>
+        <p id="setup-ext-mcp" class="muted-small">外部 MCP 橋接：未設定</p>
+      </div>
+    </div>
+  </section>
 
-    <div class="workspace">
-      <!-- Left column: sources & storyboard -->
-      <div class="panel-stack">
-        <section class="panel" aria-labelledby="source-heading">
-          <div class="panel-head">
-            <h2 id="source-heading">1. 匯入照片與影片</h2>
-            <div class="tabs" role="tablist">
-              <button type="button" class="tab active" data-tab="gphotos" role="tab" aria-selected="true">Google 相簿</button>
-              <button type="button" class="tab" data-tab="gdrive" role="tab" aria-selected="false">雲端硬碟</button>
-              <button type="button" class="tab" data-tab="upload" role="tab" aria-selected="false">手機上傳</button>
-            </div>
-          </div>
+  <!-- Main Filmora-style NLE Shell -->
+  <div class="nle-shell">
+    <!-- Upper 3-Pane Workbench -->
+    <div class="nle-workbench">
+      <!-- Left: Library Panel (Media / Music / Transitions) -->
+      <aside class="pane pane-library" aria-label="素材與效果庫">
+        <nav class="lib-tabs" role="tablist">
+          <button type="button" class="lib-tab active" data-lib="media" role="tab">
+            <span class="lib-icon">▦</span><span>媒體</span>
+          </button>
+          <button type="button" class="lib-tab" data-lib="music" role="tab">
+            <span class="lib-icon">♫</span><span>音樂</span>
+          </button>
+          <button type="button" class="lib-tab" data-lib="transitions" role="tab">
+            <span class="lib-icon">◐</span><span>轉場</span>
+          </button>
+        </nav>
 
-          <div id="tab-gphotos" class="tab-panel active" role="tabpanel">
-            <p class="helper-text">
-              依據 Google 2025/03 後新政策，透過官方 <strong>Google Photos Picker</strong> 開啟選取頁勾選要剪輯的照片與影片。
-            </p>
-            <div class="action-row">
-              <button id="gphotos-auth-btn" type="button" class="btn-secondary">連接 Google 相簿</button>
-              <button id="gphotos-pick-btn" type="button" class="btn-primary">開啟相簿挑選素材</button>
+        <div class="lib-body">
+          <!-- Media Tab -->
+          <div id="lib-media" class="lib-panel active">
+            <div class="source-tabs" role="tablist">
+              <button type="button" class="src-tab active" data-tab="gphotos">Google 相簿</button>
+              <button type="button" class="src-tab" data-tab="gdrive">雲端硬碟</button>
+              <button type="button" class="src-tab" data-tab="upload">本機上傳</button>
             </div>
-            <div id="picker-box" class="picker-box hidden">
-              <p id="picker-status-text">已建立選取階段，請在開啟的 Google 相簿頁面勾選照片／影片，完成後點選「匯入已選素材」。</p>
+
+            <div id="tab-gphotos" class="src-panel active">
               <div class="action-row">
-                <a id="picker-open-link" class="btn-secondary" href="#" target="_blank" rel="noopener">開啟 Google 相簿選取頁 ↗</a>
-                <button id="picker-import-btn" type="button" class="btn-primary">匯入已選素材</button>
+                <button id="gphotos-auth-btn" type="button" class="btn-secondary btn-sm">連接相簿</button>
+                <button id="gphotos-pick-btn" type="button" class="btn-teal btn-sm">挑選素材</button>
+              </div>
+              <div id="picker-box" class="picker-box hidden">
+                <p id="picker-status-text">請在開啟的 Google 相簿頁面勾選照片／影片，完成後點「匯入」。</p>
+                <div class="action-row">
+                  <a id="picker-open-link" class="btn-secondary btn-sm" href="#" target="_blank" rel="noopener">開啟選取頁 ↗</a>
+                  <button id="picker-import-btn" type="button" class="btn-teal btn-sm">匯入已選</button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div id="tab-gdrive" class="tab-panel" role="tabpanel">
-            <div class="field-row">
-              <label for="gdrive-folder-select">選擇雲端硬碟資料夾</label>
+            <div id="tab-gdrive" class="src-panel">
               <div class="input-with-btn">
                 <select id="gdrive-folder-select">
                   <option value="">載入資料夾中…</option>
                 </select>
-                <button id="gdrive-refresh-btn" type="button" class="btn-ghost">重新整理</button>
+                <button id="gdrive-refresh-btn" type="button" class="btn-ghost btn-sm" title="重新整理">↻</button>
+              </div>
+              <button id="gdrive-import-btn" type="button" class="btn-teal btn-sm btn-full" style="margin-top:6px;">匯入資料夾全部媒體</button>
+            </div>
+
+            <div id="tab-upload" class="src-panel">
+              <label class="upload-zone" for="file-input">
+                <input id="file-input" type="file" multiple accept="image/*,video/*" />
+                <span class="upload-title">＋ 點擊上傳照片或影片</span>
+                <span class="upload-sub">JPG / PNG / HEIC / MP4 / MOV</span>
+              </label>
+            </div>
+
+            <div class="bin-header">
+              <span>專案素材箱 (<span id="media-count">0</span>)</span>
+              <button id="clear-media-btn" type="button" class="btn-link-muted">清空</button>
+            </div>
+            <div id="media-bin" class="media-bin">
+              <p class="empty-hint">尚未匯入素材，請從上方匯入 Google 相簿、雲端硬碟或上傳檔案。</p>
+            </div>
+          </div>
+
+          <!-- Music Tab -->
+          <div id="lib-music" class="lib-panel">
+            <div class="panel-mini-head">
+              <span>背景音樂庫</span>
+              <label class="btn-teal btn-sm upload-btn-label" for="music-file-input">
+                <input id="music-file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" />
+                ＋ 上傳音樂
+              </label>
+            </div>
+            <p class="helper-mini">內建免版稅背景音樂，可先試聽再點「套用」放到 A1 音樂軌。</p>
+            <div id="music-list" class="music-list">
+              <p class="empty-hint">載入音樂庫中…</p>
+            </div>
+            <div class="bgm-none-row">
+              <button id="bgm-clear-btn" type="button" class="btn-ghost btn-sm btn-full">移除背景音樂（無配樂）</button>
+            </div>
+          </div>
+
+          <!-- Transitions Tab -->
+          <div id="lib-transitions" class="lib-panel">
+            <div class="panel-mini-head">
+              <span>轉場效果庫</span>
+              <button id="apply-trans-all-btn" type="button" class="btn-ghost btn-sm">套用到全部</button>
+            </div>
+            <p class="helper-mini">先在下方時間軸點選兩段之間的轉場圖示，再點這裡的卡片即可插入／替換。</p>
+            <div id="transition-grid" class="transition-grid"></div>
+          </div>
+        </div>
+
+        <p id="source-feedback" class="lib-feedback" role="status" aria-live="polite"></p>
+      </aside>
+
+      <!-- Center: Live Preview Monitor -->
+      <section class="pane pane-monitor" aria-label="預覽監視器">
+        <div class="monitor-stage">
+          <div id="preview-frame" class="preview-frame ar-9-16">
+            <img id="preview-img" class="preview-media hidden" alt="預覽畫面" />
+            <video id="preview-video" class="preview-media hidden" playsinline muted></video>
+            <div id="preview-empty" class="preview-empty">
+              <span class="empty-play">▶</span>
+              <p>匯入素材後可在此即時預覽</p>
+            </div>
+            <div id="preview-caption" class="preview-caption hidden"></div>
+            <div id="preview-trans-badge" class="preview-trans-badge hidden"></div>
+          </div>
+        </div>
+
+        <div class="transport-bar">
+          <div class="timecode">
+            <span id="tc-current">00:00.0</span>
+            <span class="tc-sep">/</span>
+            <span id="tc-total">00:00.0</span>
+          </div>
+          <div class="transport-controls">
+            <button id="btn-to-start" type="button" class="icon-ctrl" title="回到開頭">⏮</button>
+            <button id="btn-play" type="button" class="icon-ctrl play-btn" title="預覽播放 / 暫停">▶</button>
+            <button id="btn-step-next" type="button" class="icon-ctrl" title="下一段">⏭</button>
+          </div>
+          <div class="monitor-info">
+            <span id="monitor-ar-label">9:16 直式</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Inspector / Properties Panel -->
+      <aside class="pane pane-inspector" aria-label="屬性檢視器">
+        <div class="insp-tabs" role="tablist">
+          <button type="button" class="insp-tab active" data-insp="selection">片段 / 轉場</button>
+          <button type="button" class="insp-tab" data-insp="project">專案與混音</button>
+        </div>
+
+        <div class="insp-body">
+          <!-- Context-sensitive Selection Inspector -->
+          <div id="insp-selection" class="insp-panel active">
+            <!-- Empty state -->
+            <div id="insp-empty" class="empty-hint">
+              點選下方時間軸上的任一<strong>照片／影片片段</strong>或<strong>轉場按鈕</strong>，即可在這裡裁切長度、加字幕或調整轉場效果。
+            </div>
+
+            <!-- Clip Properties -->
+            <div id="insp-clip" class="hidden">
+              <div class="insp-title-row">
+                <h3 id="insp-clip-name">片段設定</h3>
+                <span id="insp-clip-kind" class="mini-badge">照片</span>
+              </div>
+
+              <div class="control-group">
+                <div class="label-split">
+                  <label for="clip-dur-slider">片段長度</label>
+                  <span id="clip-dur-val" class="val-mono">3.0s</span>
+                </div>
+                <input id="clip-dur-slider" type="range" min="1" max="15" step="0.5" value="3" />
+              </div>
+
+              <div id="clip-trim-group" class="control-group hidden">
+                <div class="label-split">
+                  <label for="clip-trim-slider">裁切起點 (Trim In)</label>
+                  <span id="clip-trim-val" class="val-mono">0.0s</span>
+                </div>
+                <input id="clip-trim-slider" type="range" min="0" max="20" step="0.5" value="0" />
+              </div>
+
+              <div id="clip-vol-group" class="control-group hidden">
+                <div class="label-split">
+                  <label for="clip-vol-slider">原音音量</label>
+                  <span id="clip-vol-val" class="val-mono">100%</span>
+                </div>
+                <input id="clip-vol-slider" type="range" min="0" max="150" step="5" value="100" />
+              </div>
+
+              <div class="control-group">
+                <label for="clip-caption-input">此段字幕（選填）</label>
+                <input id="clip-caption-input" type="text" maxlength="26" placeholder="輸入顯示於畫面下方的字幕" />
+              </div>
+
+              <div class="control-group">
+                <span class="control-label">片段操作</span>
+                <div class="btn-grid-2">
+                  <button id="clip-move-left" type="button" class="btn-secondary btn-sm">← 往前移</button>
+                  <button id="clip-move-right" type="button" class="btn-secondary btn-sm">往後移 →</button>
+                  <button id="clip-split-btn" type="button" class="btn-secondary btn-sm">✂ 分割片段</button>
+                  <button id="clip-dup-btn" type="button" class="btn-secondary btn-sm">⧉ 複製一段</button>
+                </div>
+                <button id="clip-del-btn" type="button" class="btn-danger btn-sm btn-full" style="margin-top:6px;">移除此片段</button>
               </div>
             </div>
-            <div class="action-row">
-              <button id="gdrive-import-btn" type="button" class="btn-primary">匯入資料夾內全部照片與影片</button>
+
+            <!-- Transition Junction Properties -->
+            <div id="insp-trans" class="hidden">
+              <div class="insp-title-row">
+                <h3 id="insp-trans-title">轉場設定</h3>
+                <span class="mini-badge warn">轉場</span>
+              </div>
+              <div class="control-group">
+                <span class="control-label">轉場效果</span>
+                <div id="insp-trans-options" class="trans-pill-grid"></div>
+              </div>
+              <div class="control-group">
+                <div class="label-split">
+                  <label for="trans-dur-slider">轉場時長</label>
+                  <span id="trans-dur-val" class="val-mono">0.35s</span>
+                </div>
+                <input id="trans-dur-slider" type="range" min="0.15" max="1.2" step="0.05" value="0.35" />
+              </div>
+              <button id="insp-trans-all-btn" type="button" class="btn-teal btn-sm btn-full">套用到全部轉場</button>
             </div>
           </div>
 
-          <div id="tab-upload" class="tab-panel" role="tabpanel">
-            <label class="upload-zone" for="file-input">
-              <input id="file-input" type="file" multiple accept="image/*,video/*" />
-              <span class="upload-title">點這裡從手機相簿或電腦選擇檔案</span>
-              <span class="upload-sub">支援多張照片（JPG / PNG / WebP / HEIC）與影片（MP4 / MOV / TS）</span>
+          <!-- Project & Audio Mix Settings -->
+          <div id="insp-project" class="insp-panel">
+            <div class="control-group">
+              <label for="title-input">開場標題（選填）</label>
+              <input id="title-input" type="text" maxlength="24" placeholder="例如：2026 精選日常" />
+            </div>
+
+            <div class="control-group">
+              <span class="control-label">剪輯風格</span>
+              <div class="seg-group" data-group="style">
+                <button type="button" class="seg-btn active" data-value="dynamic">動感快剪</button>
+                <button type="button" class="seg-btn" data-value="story">故事節奏</button>
+                <button type="button" class="seg-btn" data-value="clean_blur">模糊背景</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="label-split">
+                <label for="bgm-vol-slider">背景音樂音量 (A1)</label>
+                <span id="bgm-vol-val" class="val-mono">55%</span>
+              </div>
+              <input id="bgm-vol-slider" type="range" min="0" max="150" step="5" value="55" />
+            </div>
+
+            <div class="control-group">
+              <div class="label-split">
+                <label for="orig-vol-slider">影片原音總音量</label>
+                <span id="orig-vol-val" class="val-mono">100%</span>
+              </div>
+              <input id="orig-vol-slider" type="range" min="0" max="150" step="5" value="100" />
+            </div>
+
+            <div class="control-group">
+              <label for="filename-input">輸出檔名</label>
+              <input id="filename-input" type="text" value="相簿精選_剪輯.mp4" />
+            </div>
+
+            <label class="checkbox-row" for="upload-drive-toggle">
+              <input id="upload-drive-toggle" type="checkbox" checked />
+              <span>完成後自動上傳至「google 相簿影片生成器」資料夾</span>
             </label>
           </div>
+        </div>
+      </aside>
+    </div>
 
-          <p id="source-feedback" class="feedback" role="status" aria-live="polite"></p>
-        </section>
-
-        <section class="panel" aria-labelledby="media-heading">
-          <div class="panel-head">
-            <h2 id="media-heading">2. 素材時間軸 <span id="media-count" class="count-num">0</span></h2>
-            <button id="clear-media-btn" type="button" class="btn-ghost">清空全部</button>
-          </div>
-          <div id="media-list" class="media-list">
-            <p class="empty-state">尚未匯入素材。請從上方 Google 相簿、雲端硬碟或手機相簿加入照片與影片。</p>
-          </div>
-        </section>
+    <!-- Bottom Multi-Track Timeline -->
+    <section class="nle-timeline" aria-label="多軌剪輯時間軸">
+      <div class="tl-toolbar">
+        <div class="tl-tools-left">
+          <button id="tl-split-btn" type="button" class="tl-tool-btn" title="分割選取片段">✂ 分割</button>
+          <button id="tl-dup-btn" type="button" class="tl-tool-btn" title="複製選取片段">⧉ 複製</button>
+          <button id="tl-del-btn" type="button" class="tl-tool-btn danger" title="刪除選取片段">🗑 刪除</button>
+          <span class="tl-sep"></span>
+          <button id="tl-open-trans-btn" type="button" class="tl-tool-btn" title="開啟轉場庫">◐ 插入轉場</button>
+          <button id="tl-open-music-btn" type="button" class="tl-tool-btn" title="開啟音樂庫">♫ 選擇音樂</button>
+        </div>
+        <div class="tl-tools-right">
+          <span class="tl-summary">總長：<strong id="tl-total-label">0.0s</strong></span>
+          <label class="tl-zoom">
+            <span>縮放</span>
+            <input id="tl-zoom-slider" type="range" min="18" max="60" step="2" value="32" />
+          </label>
+        </div>
       </div>
 
-      <!-- Right column: edit settings & preview -->
-      <div class="panel-stack">
-        <section class="panel" aria-labelledby="settings-heading">
-          <div class="panel-head">
-            <h2 id="settings-heading">3. 剪輯參數</h2>
-          </div>
+      <div class="tl-grid">
+        <!-- Track Headers -->
+        <div class="tl-headers">
+          <div class="tl-header-ruler"></div>
+          <div class="tl-header-row"><span class="track-tag v1">V1</span> 視訊軌</div>
+          <div class="tl-header-row"><span class="track-tag t1">T1</span> 標題軌</div>
+          <div class="tl-header-row"><span class="track-tag a1">A1</span> 音樂軌</div>
+        </div>
 
-          <div class="control-group">
-            <div class="label-split">
-              <label for="duration-slider">影片長度</label>
-              <span id="duration-value" class="value-mono">5.0 秒</span>
+        <!-- Scrollable Track Lanes -->
+        <div id="tl-scroll" class="tl-scroll">
+          <div id="tl-canvas" class="tl-canvas">
+            <div id="tl-ruler" class="tl-ruler"></div>
+            <div id="tl-playhead" class="tl-playhead" style="left: 0px;">
+              <div class="playhead-cap"></div>
             </div>
-            <input id="duration-slider" type="range" min="3" max="15" step="0.5" value="5" />
-          </div>
-
-          <div class="control-group">
-            <span class="control-label">畫面比例</span>
-            <div class="seg-group" data-group="aspect_ratio">
-              <button type="button" class="seg-btn active" data-value="auto">自動</button>
-              <button type="button" class="seg-btn" data-value="9:16">9:16 直式</button>
-              <button type="button" class="seg-btn" data-value="16:9">16:9 橫式</button>
-              <button type="button" class="seg-btn" data-value="1:1">1:1 方形</button>
+            <div id="track-v1" class="tl-lane tl-lane-v1">
+              <div class="lane-empty">將媒體箱中的照片或影片加入時間軸</div>
             </div>
-          </div>
-
-          <div class="control-group">
-            <span class="control-label">剪輯風格</span>
-            <div class="seg-group" data-group="style">
-              <button type="button" class="seg-btn active" data-value="dynamic">動感快剪</button>
-              <button type="button" class="seg-btn" data-value="story">故事節奏</button>
-              <button type="button" class="seg-btn" data-value="clean_blur">簡約模糊背景</button>
+            <div id="track-t1" class="tl-lane tl-lane-t1"></div>
+            <div id="track-a1" class="tl-lane tl-lane-a1">
+              <div id="audio-track-empty" class="lane-empty">尚未選擇背景音樂（可從左側「音樂」頁籤套用）</div>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+  </div>
 
-          <div class="control-group">
-            <span class="control-label">轉場效果</span>
-            <div class="seg-group" data-group="transition">
-              <button type="button" class="seg-btn active" data-value="crossfade">淡入淡出</button>
-              <button type="button" class="seg-btn" data-value="slide">滑動切換</button>
-              <button type="button" class="seg-btn" data-value="cut">俐落硬切</button>
-            </div>
-          </div>
+  <!-- Hidden audio element for BGM preview -->
+  <audio id="bgm-preview-audio" preload="none"></audio>
 
-          <div class="control-group">
-            <label for="title-input">開場標題（選填）</label>
-            <input id="title-input" type="text" maxlength="24" placeholder="例如：2026 精選日常" />
-          </div>
+  <!-- Export Progress / Result Modal -->
+  <div id="export-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-title">匯出短片 MP4</h2>
+        <button id="close-modal-btn" type="button" class="btn-ghost btn-sm">關閉</button>
+      </div>
 
-          <div class="control-group">
-            <label for="filename-input">輸出檔名</label>
-            <input id="filename-input" type="text" value="相簿精選_5秒短片.mp4" />
-          </div>
+      <div id="progress-box" class="progress-box">
+        <div class="progress-track">
+          <div id="progress-bar" class="progress-fill"></div>
+        </div>
+        <p id="progress-text" class="progress-text">準備中…</p>
+      </div>
 
-          <div class="control-group">
-            <span class="control-label">音訊處理</span>
-            <div class="seg-group" data-group="audio_mode">
-              <button type="button" class="seg-btn active" data-value="keep_fade">原音淡入淡出</button>
-              <button type="button" class="seg-btn" data-value="mute">靜音輸出</button>
-            </div>
-          </div>
-
-          <label class="checkbox-row" for="upload-drive-toggle">
-            <input id="upload-drive-toggle" type="checkbox" checked />
-            <span>剪輯完成後自動上傳至「google 相簿影片生成器」資料夾</span>
-          </label>
-
-          <button id="render-btn" type="button" class="btn-primary btn-full">開始剪輯生成短片</button>
-
-          <div id="progress-box" class="progress-box hidden">
-            <div class="progress-track">
-              <div id="progress-bar" class="progress-fill"></div>
-            </div>
-            <p id="progress-text" class="progress-text">準備中…</p>
-          </div>
-        </section>
-
-        <section id="result-panel" class="panel hidden" aria-labelledby="result-heading">
-          <div class="panel-head">
-            <h2 id="result-heading">4. 成品預覽與下載</h2>
-            <span id="result-meta" class="value-mono"></span>
-          </div>
-          <div class="video-frame">
-            <video id="result-video" controls playsinline preload="metadata"></video>
-          </div>
-          <div class="action-row result-actions">
-            <a id="download-link" class="btn-primary" href="#" download>下載 MP4</a>
-            <a id="drive-result-link" class="btn-secondary hidden" href="#" target="_blank" rel="noopener">開啟 Google 雲端硬碟 ↗</a>
-          </div>
-        </section>
+      <div id="result-panel" class="result-panel hidden">
+        <div class="result-meta-bar">
+          <span id="result-meta" class="val-mono"></span>
+        </div>
+        <div class="video-frame">
+          <video id="result-video" controls playsinline preload="metadata"></video>
+        </div>
+        <div class="action-row result-actions">
+          <a id="download-link" class="btn-teal" href="#" download>下載 MP4</a>
+          <a id="drive-result-link" class="btn-secondary hidden" href="#" target="_blank" rel="noopener">開啟 Google 雲端硬碟 ↗</a>
+        </div>
       </div>
     </div>
-  </main>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>
